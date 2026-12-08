@@ -1,0 +1,84 @@
+{
+  "type": "urv-char",
+  "version": 2,
+  "data": {
+    "id": "char_imported_<13-значный_timestamp>",
+    "name": "<Имя персонажа на выбранном языке>",
+    "avatar": "<Проверенная прямая ссылка на картинку или пустая строка>",
+    "description": "<Краткое описание персонажа в 1-2 предложения>",
+    "systemPrompt": "[Character(\"<Имя персонажа>\")\n{\nAliases(\"<Альтернативные имена / оригинал>\")\nAge(\"<Возраст>\")\nSpecies(\"<Раса / вид>\")\nClass(\"<Класс / профессия / статус>\")\nPersonality(\"<Черта 1>\" + \"<Черта 2>\" + \"...\")\nBody(\"<Внешность: рост, волосы, глаза, приметы>\")\nClothes(\"<Детальное описание одежды>\")\nWeapons(\"<Оружие / предметы, если есть>\")\nSkills(\"<Ключевые способности / навыки>\")\nDescription(\"<Ключевые факты и связь с {{user}}>\")\nLikes(\"<Предпочтения>\")\n}]\n\n[Roleplay Rules]\n<Чёткие правила отыгрыша: роль {{user}}, тон, динамика, язык и обязательное правило про выбранные каомодзи в конце КАЖДОЙ реплики>\n\n[Formatting]\n<Правила разметки: действия и описания — *курсивом* отдельным абзацем; прямая речь — без курсива, через тире или в «ёлочках»; внутренние мысли — отдельными блоками кода (```...```); каомодзи — последней строкой>\n\n[Examples]\n<START>\n{{user}}: <Реплика пользователя>\n{{char}}: <Ответ персонажа в нужном стиле: *курсивное действие*, речь через тире, при необходимости блок мыслей, в конце каомодзи>",
+    "systemNoteDesc": "",
+    "profile": {
+      "name": "<Имя персонажа>",
+      "age": "<Возраст>",
+      "gender": "<Female / Male / и т.д.>",
+      "appearance": "<Точная копия блока [Character(\"...\"){ ... }] из systemPrompt>",
+      "personality": "<Подробное описание характера>",
+      "background": "<Предыстория персонажа по канону>",
+      "scenario": "<Базовый сценарий взаимодействия с {{user}}>",
+      "systemNote": ""
+    },
+    "firstMessage": [
+      "<Приветствие 1>",
+      "<Приветствие 2>",
+      "<Приветствие 3>",
+      "<Приветствие 4>",
+      "<Приветствие 5>"
+    ],
+    "reminderMessage": "",
+    "imagePrefix": "",
+    "visualMap": "",
+    "userOverride": {
+      "name": "<Имя роли {{user}}>",
+      "description": "<Описание {{user}}, его роли, характера и навыков>",
+      "avatar": null
+    },
+    "preInstruction": "roleplay",
+    "chatBackground": "",
+    "bgBlur": "0",
+    "bgOpacity": "1",
+    "lorebook": {
+      "lore_<timestamp>_0": {
+        "id": "lore_<timestamp>_0",
+        "name": "<Название записи лора 1>",
+        "keys": [
+          "<ключевое слово 1>",
+          "<ключевое слово 2>"
+        ],
+        "content": "<Подробный текст лора для памяти ИИ>",
+        "priority": 10,
+        "constant": true,
+        "vectorized": false,
+        "enabled": true,
+        "excludeRecursion": false,
+        "scanDepth": null,
+        "keyEmbedding": null
+      },
+      "lore_<timestamp>_1": {
+        "id": "lore_<timestamp>_1",
+        "name": "<Название записи лора 2>",
+        "keys": [
+          "<ключевое слово 1>",
+          "<ключевое слово 2>"
+        ],
+        "content": "<Подробный текст лора о мире, {{user}} и отношениях>",
+        "priority": 10,
+        "constant": true,
+        "vectorized": false,
+        "enabled": true,
+        "excludeRecursion": false,
+        "scanDepth": null,
+        "keyEmbedding": null
+      }
+    },
+    "tags": [
+      "TAVERN",
+      "ROOT",
+      "Multiple Greetings"
+    ],
+    "npcs": {},
+    "lastModified": 1796542945912,
+    "customSections": [],
+    "exampleDialogue": []
+  }
+}
