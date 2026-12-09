@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Конвертер карточек urv-char v2</title>
+<style>
+:root{--bg:#0b0d12;--panel:#141821;--text:#e8ecf5;--muted:#93a0b8;--acc:#4fd1a5}
+*{box-sizing:border-box}body{margin:0;padding:18px;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+h1{font-size:19px;margin:0 0 6px}p{color:var(--muted);font-size:13px;line-height:1.55;margin:0 0 14px}
+input[type=file]{width:100%;padding:12px;background:var(--panel);color:var(--text);border:1px solid #263043;border-radius:12px;font-size:14px}
+button{width:100%;padding:16px;margin:10px 0 0;font-size:16px;font-weight:600;border-radius:12px;border:0;background:var(--acc);color:#06231a}
+button.sec{background:var(--panel);color:var(--text);border:1px solid #263043}
+button:disabled{opacity:.4}
+#log{white-space:pre-wrap;font:12px/1.5 monospace;color:var(--muted);background:#0e131b;border:1px solid #263043;border-radius:10px;padding:10px;margin-top:12px;min-height:60px}
+</style>
+</head>
+<body>
+<h1>Конвертер карточки</h1>
+<p>Выбери .json карточку. Скрипт уберёт CSS из описания, почистит дубли, оформит реплики и отдаст готовый файл на скачивание.</p>
+<input type="file" id="f" accept=".json,.txt,application/json,text/plain">
+<button id="go" disabled>Конвертировать</button>
+<button id="dl" class="sec" disabled>Скачать .json</button>
+<div id="log">Файл не выбран</div>
+<script>
+var KAO=['(≧▽≦)','(´｡• ᵕ •｡`)','(｡•̀ᴗ-)✧','(・ω・)','(´-ω-`)','(｡•́︿•̀｡)','(￣▽￣)'];
+var raw=null,result=null,name='card';
+var f=document.getElementById('f'),go=document.getElementById('go'),dl=document.getElementById('dl'),log=document.getElementById('log');
+function L(s){log.textContent+=s+'\n'}
+f.onchange=function(){var file=f.files[0];if(!file)return;name=(file.name||'card').replace(/\.[^.]+$/,'');var r=new FileReader();r.onload=function(){raw=r.result;go.disabled=false;log.textContent='Загружено: '+file.name+' ('+raw.length+' символов)\n'};r.readAsText(file,'utf-8')};
+function cleanHtml(s){
+ if(!s)return '';
+ if(!/<style|<div|<p |{--|@keyframes/i.test(s))return s;
+ var t='';
+ try{var doc=new DOMParser().parseFromString(s,'text/html');t=(doc.body&&doc.body.textContent)||''}catch(e){t=''}
+ t=t.replace(/\s+/g,' ').trim();
+ if(t.length<40){t=s.replace(/<style[\s\S]*?<\/style>/gi,' ').replace(/\{[^{}]*\}/g,' ').replace(/<[^>]+>/g,' ').replace(/[a-z-]+\s*:[^;{}]+;/gi,' ').replace(/\s+/g,' ').trim()}
+ return t;
+}
+function fmt(t,i){
+ if(!t)return '';
+ t=String(t).replace(/\r/g,'').trim();
+ var blocks=t.split(/\n{2,}/).map(function(p){
+   p=p.trim();if(!p)return '';
+   if(/^```/.test(p))return p;
+   if(/^—|^--?\s/.test(p))return p.replace(/^--?\s*/,'— ');
+   if(p.indexOf('«')>-1&&!/^\*/.test(p))return '— '+p;
+   if(/^\*[^*]+\*$/.test(p))return p;
+   return '*'+p.replace(/\*/g,'')+'*';
+ }).filter(Boolean);
+ var out=blocks.join('\n\n');
+ if(!/[)(]\s*$/.test(out))out+=' '+KAO[i%KAO.length];
+ return out;
+}
+function pullExamples(sys){
+ var m=sys.match(/\[(examples?|прим[^\]]*)\]([\s\S]*)/i);if(!m)return [];
+ var parts=m[2].split(/<START>/i).slice(1),out=[];
+ parts.forEach(function(c){
+   var mm=c.match(/\{\{char\}\}\s*:\s*([\s\S]*)/i);
+   if(!mm)return;
+   out.push(mm[1].trim());
+ });
+ return out;
+}
+go.onclick=function(){
+ try{
+  var d=JSON.parse(raw);
+  if(d.data)d=d;
+  if(!d.data){d={type:'urv-char',version:2,data:d}}
+  var x=d.data;
+  log.textContent='';
+  L('Было: '+(raw.length)+' символов');
+  if(x.description&&/<style|{--|@keyframes/i.test(x.description)){var c=cleanHtml(x.description);L('CSS из description убран: было '+x.description.length+', стало '+c.length);if(c.length>30)x.description=c;else x.description=(x.profile&&x.profile.name?x.profile.name:'Персонаж')+' — карточка в формате urv-char v2.'}
+  if(x.profile&&x.profile.appearance&&x.systemPrompt&&x.profile.appearance.indexOf(x.systemPrompt.slice(0,60))===0){x.profile.appearance='';L('Убран дубль в profile.appearance')}
+  var sp=String(x.systemPrompt||'');
+  if(!/\[Formatting\]/i.test(sp)){sp+='\n[Formatting]\nДействия и описания — *курсивом*. Речь — через тире. Мысли — отдельным блоком кода. В конце реплики одно каомодзи.';L('Добавлен блок [Formatting]')}
+  x.systemPrompt=sp;
+  var fm=Array.isArray(x.firstMessage)?x.firstMessage.slice():[];
+  if(fm.length<2){var ex=pullExamples(sp);if(ex.length){fm=ex;L('Приветствия вытянуты из [Examples]: '+ex.length)}}
+  fm=fm.map(function(t,i){return fmt(t,i)});
+  if(fm.length>5){fm=fm.slice(0,5);L('Оставлено 5 приветствий')}
+  x.firstMessage=fm;
+  L('Приветствий: '+fm.length);
+  x.type='urv-char';x.version=2;
+  var def={systemNoteDesc:'',reminderMessage:'',imagePrefix:'',visualMap:'',chatBackground:'',bgBlur:'0',bgOpacity:'1',npcs:{},customSections:[],exampleDialogue:[]};
+  for(var k in def){if(x[k]===undefined)x[k]=def[k]}
+  if(!x.preInstruction)x.preInstruction='roleplay';
+  if(!x.userOverride)x.userOverride={name:'Капитан',description:'',avatar:null};
+  if(!x.lorebook||typeof x.lorebook!=='object')x.lorebook={};
+  if(!Array.isArray(x.tags))x.tags=['TAVERN','ROOT','Multiple Greetings'];
+  if(x.tags.indexOf('Multiple Greetings')<0)x.tags.push('Multiple Greetings');
+  x.lastModified=Date.now();
+  if(!x.profile||typeof x.profile!=='object')x.profile={name:x.name||''};
+  result={type:'urv-char',version:2,data:x};
+  var s=JSON.stringify(result,null,2);
+  L('Стало: '+s.length+' символов');
+  L('Записей лора: '+Object.keys(x.lorebook||{}).length);
+  L('Готово. Можно скачивать.');
+  dl.disabled=false;
+  window.__out=s;
+ }catch(e){log.textContent='Ошибка: '+e.message+'\nФайл должен быть JSON карточки.'}
+};
+dl.onclick=function(){
+ if(!window.__out)return;
+ var blob=new Blob([window.__out],{type:'application/json'});
+ var a=document.createElement('a');
+ a.href=URL.createObjectURL(blob);
+ a.download=(name||'card')+'_formatted.json';
+ document.body.appendChild(a);a.click();
+ log.textContent+='Файл сохранён: '+(name||'card')+'_formatted.json\n';
+};
+</script>
+</body>
+</html>
