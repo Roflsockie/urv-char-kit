@@ -152,19 +152,46 @@ def convert_card(card):
         rep["removed"].append("«Капитан» заменён на {{user}}")
     return card, rep
 
+def stray_backticks(text):
+    """Возвращает настоящие ошибки: непарные бэктики и бэктики в каомодзи."""
+    bad = []
+    for line in str(text).split("\n"):
+        if not line:
+            continue
+        i, keep = 0, 0
+        while i < len(line):
+            if line.startswith("```", i):
+                j = line.find("```", i + 3)
+                if j == -1:
+                    bad.append("непарные ``` : " + line.strip()[:40])
+                    break
+                i = j + 3
+                continue
+            if line[i] == "`":
+                keep += 1
+                i += 1
+                continue
+            i += 1
+        if keep % 2:
+            bad.append("непарный бэктик: " + line.strip()[:40])
+        if re.search(r"`[^\x00-\x7F]{0,3}[´｡•ᵕヮω◕‿]", line) or re.search(r"[´｡•ᵕヮω◕‿]`", line):
+            bad.append("бэктик в каомодзи: " + line.strip()[:40])
+    return bad
+
 def check_card(card):
     errs, data = [], (card.get("data") or {})
     if data.get("reminderMessage") != REF:
         errs.append("reminderMessage не совпадает с эталоном")
     if any("Капитан" in str(v) for v in data.values()):
         errs.append("в карточке есть «Капитан»")
-    txt = json.dumps(data, ensure_ascii=False)
-    for m in re.finditer(r"(?<!`)`(?!``)([^`\n]+)`(?!`)", txt):
-        errs.append("одиночный бэктик: %s" % m.group(1)[:40])
-    for key in ("firstMessage", "exampleDialogue"):
-        for v in (data.get(key) or []):
-            if re.search(r"```\s*\n", str(v)):
-                errs.append("%s: перенос внутри мысли" % key)
+    for key, val in data.items():
+        if key in ("firstMessage", "exampleDialogue") and isinstance(val, list):
+            for v in val:
+                errs.extend(stray_backticks(v))
+                if re.search(r"```[ \t]*\n", str(v)):
+                    errs.append("%s: перенос внутри мысли" % key)
+        elif isinstance(val, str) and val:
+            errs.extend(stray_backticks(val))
     return errs
 
 TRANSLATE_FIELDS = ["name", "description", "systemPrompt", "preInstructionCustom",
