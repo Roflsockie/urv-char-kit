@@ -144,9 +144,14 @@ def convert_card(card):
             data[key] = [normalize_thoughts(v)[0] if isinstance(v, str) else v for v in val]
         elif isinstance(val, str) and val:
             data[key] = normalize_thoughts(val)[0]
-    # правило формата живёт в напоминании (стикере) — проверено на Кэсси 17:58
+    # правило формата: и в стикер, и в системную заметку (она дописывается в конец промпта).
+    # Дублирование не по прихоти: при импорте приложение иногда не подхватывает стикер.
     data["reminderMessage"] = REF
     rep["kept"].append("reminderMessage (стикер): эталонная строка поставлена")
+    note_now = data.get("systemNoteDesc", "") or ""
+    if REF not in note_now:
+        data["systemNoteDesc"] = (note_now.rstrip() + "\n\n" + REF).strip() if note_now.strip() else REF
+        rep["kept"].append("systemNoteDesc: эталонная строка добавлена в конец заметки")
     raw = json.dumps(card, ensure_ascii=False)
     if "Капитан" in raw:
         card = json.loads(raw.replace("Капитан", "{{user}}"))
@@ -183,6 +188,8 @@ def check_card(card):
     errs, data = [], (card.get("data") or {})
     if data.get("reminderMessage") != REF:
         errs.append("reminderMessage не совпадает с эталоном")
+    if REF not in (data.get("systemNoteDesc") or ""):
+        errs.append("в systemNoteDesc нет эталонной строки формата")
     if any("Капитан" in str(v) for v in data.values()):
         errs.append("в карточке есть «Капитан»")
     for key, val in data.items():
