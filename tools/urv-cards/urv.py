@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """URV Cards - карточки персонажей (urv-char v2). Windows + Termux, без зависимостей."""
-import json, os, re, sys, html, threading, subprocess, webbrowser, urllib.request
+import json, os, re, sys, html, threading, subprocess, webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
 
@@ -9,11 +9,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REF = ("Формат: *действия* курсивом, речь — через тире «...». Мысль — всегда одной строкой: "
        "```он смотрит, пусть смотрит``` — бэктики вплотную к тексту, переносов внутри нет. "
        "Каомодзи — на новой строке.")
-PLACEHOLDERS = ["это пример описания события", "это описание того, как мне следует говорить",
-                "это мои мысли", "это пример описания действия персонажа",
-                "описание действия персонажа"]
-FORMAT_WORDS = ["мысл", "бэктик", "backtick", "```", "одной строк", "блоком кода",
-                "формат", "курсив", "каомодзи", "kaomoji"]
 
 def open_browser():
     url = "http://127.0.0.1:%d" % PORT
@@ -41,200 +36,105 @@ def load_config():
 CONFIG = load_config()
 PORT = int(CONFIG.get("port", 7840))
 
-def _one_line(s):
-    return re.sub(r"\s+", " ", s).strip()
+def map_to_urv(card):
+    """Конвертация: чужой формат (chub v2, v1, flache) -> urv-char v2.
+    Существующие поля не перезаписываются. Заполняются только пустые."""
+    src = card.get("data") if isinstance(card.get("data"), dict) else dict(card)
+    out = dict(src)
+    filled, kept = [], []
 
-def normalize_thoughts(text):
-    if not isinstance(text, str) or not text:
-        return text, 0
-    changed = 0
-    def fence(m):
-        nonlocal changed
-        changed += 1
-        return "```" + _one_line(m.group(1)) + "```"
-    text = re.sub(r"```[ \t]*\r?\n(.*?)\r?\n[ \t]*```", fence, text, flags=re.S)
-    out = []
-    for line in text.split("\n"):
-        s = line.strip()
-        if len(s) > 2 and s.startswith("`") and s.endswith("`") and not s.startswith("```"):
-            changed += 1
-            out.append("```" + _one_line(s.strip("`")) + "```")
+    def fill(key, value, why):
+        if value in (None, "", [], {}):
+            return
+        cur = out.get(key)
+        if cur in (None, "", [], {}):
+            out[key] = value
+            filled.append("%s <- %s" % (key, why))
         else:
-            out.append(line)
-    text = "\n".join(out)
-    res, i = [], 0
-    while i < len(text):
-        if text.startswith("```", i):
-            j = text.find("```", i + 3)
-            if j == -1:
-                res.append(text[i:]); break
-            res.append(text[i:j + 3]); i = j + 3
-        elif text[i] == "`":
-            changed += 1; i += 1
-        else:
-            res.append(text[i]); i += 1
-    return "".join(res), changed
+            kept.append(key)
 
-def strip_placeholder_examples(prompt):
-    if not isinstance(prompt, str):
-        return prompt, 0
-    idx = prompt.rfind("[Examples]")
-    if idx == -1:
-        return prompt, 0
-    tail = prompt[idx + len("[Examples]"):]
-    lines = [l.strip() for l in tail.split("\n") if l.strip()]
-    if not lines:
-        return prompt, 0
-    alive = []
-    for l in lines:
-        low = _one_line(re.sub(r"[*_`>\-\[\](){}«»\"'.,:;!?]", " ", l.lower()))
-        if not low:
-            continue
-        if any(p in low for p in PLACEHOLDERS):
-            continue
-        if re.fullmatch(r"(char|user)(\s*:)?", low):
-            continue
-        alive.append(l)
-    if alive:
-        return prompt, 0
-    return prompt[:idx].rstrip(), len(prompt) - idx
+    fill("name", src.get("name") or src.get("char_name"), "name")
+    fill("description", src.get("description") or src.get("char_persona"), "description")
+    fill("avatar", src.get("avatar") or src.get("char_avatar"), "avatar")
+    fill("systemPrompt", src.get("system_prompt") or src.get("systemPrompt"), "system_prompt")
+    fill("systemNoteDesc", src.get("post_history_instructions"), "post_history_instructions")
+    fill("tags", src.get("tags") or src.get("topics"), "tags")
 
-def strip_format_rule(note):
-    if not isinstance(note, str) or not note:
-        return note, 0
-    kept, removed = [], 0
-    for line in note.split("\n"):
-        low = line.lower()
-        if line.strip() and any(w in low for w in FORMAT_WORDS):
-            removed += len(line) + 1
-            continue
-        kept.append(line)
-    return "\n".join(kept).strip(), removed
-
-def convert_card(card):
-    rep = {"kept": [], "removed": [], "notes": []}
-    if not isinstance(card, dict):
-        raise ValueError("карточка не объект JSON")
-    data = card.setdefault("data", {})
-    old_prompt = data.get("systemPrompt", "") or ""
-    new_prompt, cut = strip_placeholder_examples(old_prompt)
-    if cut:
-        data["systemPrompt"] = new_prompt
-        rep["removed"].append("systemPrompt: удалён блок [Examples] с заглушками, %d симв." % cut)
+    if not out.get("firstMessage"):
+        msgs = []
+        f = src.get("first_mes") or src.get("first_message") or src.get("char_greeting")
+        if f:
+            msgs.append(f)
+        for g in (src.get("alternate_greetings") or []):
+            if g and g not in msgs:
+                msgs.append(g)
+        if msgs:
+            out["firstMessage"] = msgs
+            filled.append("firstMessage <- first_mes + alternate_greetings (%d)" % len(msgs))
     else:
-        rep["kept"].append("systemPrompt: без изменений")
-    note = data.get("systemNoteDesc", "") or ""
-    new_note, rem = strip_format_rule(note)
-    if new_note != note:
-        data["systemNoteDesc"] = new_note
-        rep["removed"].append("systemNoteDesc: убрано только правило формата, %d симв." % rem)
-    if note:
-        rep["kept"].append("systemNoteDesc: текст сохранён (%d симв.)" % len(new_note))
-    prof = data.get("profile")
-    if isinstance(prof, dict):
-        app = prof.get("appearance", "") or ""
-        if app and app.strip() == old_prompt.strip():
-            prof["appearance"] = ""
-            rep["removed"].append("profile.appearance: очищено (дословная копия systemPrompt)")
-        elif app:
-            rep["kept"].append("profile.appearance: уникальный текст сохранён")
-    for key in ("firstMessage", "exampleDialogue"):
-        val = data.get(key)
-        if isinstance(val, list):
-            data[key] = [normalize_thoughts(v)[0] if isinstance(v, str) else v for v in val]
-        elif isinstance(val, str) and val:
-            data[key] = normalize_thoughts(val)[0]
-    # правило формата — только в стикер, ровно как в рабочей карточке Кэсси
-    data["reminderMessage"] = REF
-    rep["kept"].append("reminderMessage (стикер): эталонная строка поставлена")
-    raw = json.dumps(card, ensure_ascii=False)
-    if "Капитан" in raw:
-        card = json.loads(raw.replace("Капитан", "{{user}}"))
-        rep["removed"].append("«Капитан» заменён на {{user}}")
-    return card, rep
+        kept.append("firstMessage")
 
-def stray_backticks(text):
-    """Возвращает настоящие ошибки: непарные бэктики и бэктики в каомодзи."""
-    bad = []
-    for line in str(text).split("\n"):
-        if not line:
-            continue
-        i, keep = 0, 0
-        while i < len(line):
-            if line.startswith("```", i):
-                j = line.find("```", i + 3)
-                if j == -1:
-                    bad.append("непарные ``` : " + line.strip()[:40])
-                    break
-                i = j + 3
-                continue
-            if line[i] == "`":
-                keep += 1
-                i += 1
-                continue
-            i += 1
-        if keep % 2:
-            bad.append("непарный бэктик: " + line.strip()[:40])
-        if re.search(r"`[^\x00-\x7F]{0,3}[´｡•ᵕヮω◕‿]", line) or re.search(r"[´｡•ᵕヮω◕‿]`", line):
-            bad.append("бэктик в каомодзи: " + line.strip()[:40])
-    return bad
+    if not out.get("exampleDialogue"):
+        ex = src.get("mes_example") or src.get("example_dialogue")
+        if ex:
+            out["exampleDialogue"] = [ex] if isinstance(ex, str) else list(ex)
+            filled.append("exampleDialogue <- mes_example")
+    else:
+        kept.append("exampleDialogue")
+
+    if not out.get("lorebook"):
+        book = src.get("character_book") or {}
+        entries = book.get("entries") if isinstance(book, dict) else None
+        if entries:
+            lore = {}
+            for i, e in enumerate(entries, 1):
+                lore["lore_%d" % i] = {
+                    "id": "lore_%d" % i,
+                    "name": e.get("name") or e.get("comment") or "lore_%d" % i,
+                    "keys": e.get("keys") or [],
+                    "content": e.get("content") or "",
+                    "priority": 10,
+                    "constant": bool(e.get("constant")),
+                    "vectorized": False,
+                    "enabled": True,
+                }
+            out["lorebook"] = lore
+            filled.append("lorebook <- character_book (%d записей)" % len(lore))
+    else:
+        kept.append("lorebook")
+
+    out.setdefault("preInstruction", "roleplay")
+    out.setdefault("npcs", {})
+    out.setdefault("customSections", [])
+    out.setdefault("chatBackground", "")
+    out.setdefault("bgBlur", "0")
+    out.setdefault("bgOpacity", "1")
+    out.setdefault("imagePrefix", "")
+    out.setdefault("visualMap", "")
+    out.setdefault("systemNoteDesc", out.get("systemNoteDesc") or "")
+    out.setdefault("reminderMessage", out.get("reminderMessage") or "")
+    out.setdefault("userOverride", out.get("userOverride") or {"name": "", "description": ""})
+    out.setdefault("profile", out.get("profile") or {"name": out.get("name", "")})
+
+    result = {"type": "urv-char", "version": 2, "data": out}
+    rep = {"filled": filled, "kept_untouched": sorted(set(kept))}
+    return result, rep
+
+def set_reminder(card):
+    """Только напоминание: как ИИ должен отвечать. Другие поля не трогаем."""
+    data = card.setdefault("data", {})
+    data["reminderMessage"] = REF
+    return card, {"reminderMessage": "эталонная строка поставлена"}
 
 def check_card(card):
     errs, data = [], (card.get("data") or {})
-    if data.get("reminderMessage") != REF:
+    if data.get("reminderMessage") and data["reminderMessage"] != REF:
         errs.append("reminderMessage не совпадает с эталоном")
-    if any("Капитан" in str(v) for v in data.values()):
+    if "Капитан" in json.dumps(data, ensure_ascii=False):
         errs.append("в карточке есть «Капитан»")
-    for key, val in data.items():
-        if key in ("firstMessage", "exampleDialogue") and isinstance(val, list):
-            for v in val:
-                errs.extend(stray_backticks(v))
-                if re.search(r"```[ \t]*\n", str(v)):
-                    errs.append("%s: перенос внутри мысли" % key)
-        elif isinstance(val, str) and val:
-            errs.extend(stray_backticks(val))
+    if card.get("type") and card.get("type") != "urv-char":
+        errs.append("type не urv-char")
     return errs
-
-TRANSLATE_FIELDS = ["name", "description", "systemPrompt", "preInstructionCustom",
-                    "imagePrefix", "visualMap"]
-PROMPT = ("Переведи текст карточки персонажа на русский язык. Правила: переводи весь текст "
-          "целиком, ничего не сокращай, не переписывай и не добавляй от себя. Сохраняй разметку, "
-          "плейсхолдеры {{user}} и {{char}}, бэктики, кавычки, переносы строк и каомодзи без "
-          "изменений. Верни только перевод, без пояснений.")
-
-def api_translate(text):
-    base = CONFIG.get("inferway_base", "https://api.inferway.ai/v1")
-    key = CONFIG.get("inferway_key") or os.environ.get("INFERWAY_KEY", "")
-    model = CONFIG.get("model", "inferway/qwen3.8-27b-uncensored")
-    if not key:
-        raise RuntimeError("нет ключа Inferway: положи его в config.json или в INFERWAY_KEY")
-    body = json.dumps({"model": model, "messages": [
-        {"role": "system", "content": PROMPT},
-        {"role": "user", "content": text}], "temperature": 0.2}).encode("utf-8")
-    req = urllib.request.Request(base.rstrip("/") + "/chat/completions", data=body,
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": "Bearer " + key})
-    with urllib.request.urlopen(req, timeout=180) as r:
-        ans = json.loads(r.read().decode("utf-8"))
-    out = ans["choices"][0]["message"]["content"].strip()
-    if not re.search("[а-яА-Я]", out):
-        raise RuntimeError("модель не вернула перевод")
-    return out
-
-def translate_card(card):
-    data = card.get("data") or {}
-    for f in TRANSLATE_FIELDS:
-        if isinstance(data.get(f), str) and data[f].strip():
-            data[f] = api_translate(data[f])
-    for f in ("firstMessage", "exampleDialogue"):
-        if isinstance(data.get(f), list):
-            data[f] = [api_translate(v) if isinstance(v, str) and v.strip() else v for v in data[f]]
-    prof = data.get("profile")
-    if isinstance(prof, dict):
-        for k, v in list(prof.items()):
-            if isinstance(v, str) and v.strip():
-                prof[k] = api_translate(v)
-    return card
 
 def read_card(path):
     with open(path, encoding="utf-8") as f:
@@ -260,10 +160,9 @@ def run_cli(action, target, out=None):
         try:
             card = read_card(p)
             if action == "convert":
-                card, rep = convert_card(card)
-            elif action == "translate":
-                card = translate_card(card)
-                rep = {"kept": ["переведено"], "removed": [], "notes": []}
+                card, rep = map_to_urv(card)
+            elif action == "remind":
+                card, rep = set_reminder(card)
             else:
                 errs = check_card(card)
                 reps.append("%s: %s" % (os.path.basename(p), "OK" if not errs else "; ".join(errs)))
@@ -289,7 +188,7 @@ pre{background:#0d0b14;border-radius:10px;padding:12px;overflow:auto;max-height:
 .drop{border:2px dashed #3a3350;border-radius:12px;padding:26px;text-align:center;color:#9a92b5;cursor:pointer}
 .drop.on{border-color:#7c5cff;color:#cfc}
 h2{font-size:15px;color:#9a92b5;margin:0 0 10px}
-</style><h1>URV Cards</h1><p class="sub">конвертация, перевод и напоминание о формате</p>
+</style><h1>URV Cards</h1><p class="sub">напоминание о формате и конвертация в urv</p>
 
 <div class="card"><h2>Карточки в папке</h2>
 <select id="f" style="background:#241f33;color:#eee;border:1px solid #3a3350;border-radius:8px;padding:9px">
@@ -300,9 +199,8 @@ __FILES__</select></div>
 <input type="file" id="u" accept=".json" multiple hidden></div></div>
 
 <div class="card">
-<label><input type="checkbox" id="c" checked> Конвертация формата</label>
-<label><input type="checkbox" id="t"> Перевод на русский</label>
-<label><input type="checkbox" id="r" checked> Напоминание о формате</label>
+<label><input type="checkbox" id="r" checked> Напоминание: как ИИ должен отвечать</label>
+<label><input type="checkbox" id="c"> Конвертация в urv-формат (из чуб и других)</label>
 <button onclick="goFile()">Выполнить с файлом</button></div>
 
 <pre id="o">готов</pre>
@@ -313,7 +211,7 @@ u.onchange=()=>{ if(u.files[0]) d.querySelector('input').blur(),d.textContent='�
 d.ondragover=e=>{e.preventDefault();d.classList.add('on')};
 d.ondragleave=()=>d.classList.remove('on');
 d.ondrop=e=>{e.preventDefault();d.classList.remove('on');u.files=e.dataTransfer.files;d.textContent='выбран: '+u.files[0].name};
-function opts(){return {convert:c.checked,translate:t.checked,remind:r.checked}}
+function opts(){return {convert:c.checked,remind:r.checked}}
 async function goFile(){
  if(!u.files[0]){o.textContent='сначала выбери файл карточки';return}
  o.textContent='работаю...';
@@ -334,11 +232,11 @@ async function goSel(){
 def process(card, opts):
     log = []
     if opts.get("convert"):
-        card, rep = convert_card(card)
+        card, rep = map_to_urv(card)
         log.append({"конвертация": rep})
-    if opts.get("translate"):
-        card = translate_card(card)
-        log.append({"перевод": "готово"})
+    if opts.get("remind"):
+        card, rep = set_reminder(card)
+        log.append({"напоминание": rep})
     log.append({"проверка": check_card(card) or "OK"})
     return card, log
 
@@ -346,6 +244,7 @@ def make_handler():
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
         def _send(self, code, body, ctype="text/html; charset=utf-8"):
             b = body.encode("utf-8") if isinstance(body, str) else body
             self.send_response(code)
@@ -353,6 +252,7 @@ def make_handler():
             self.send_header("Content-Length", str(len(b)))
             self.end_headers()
             self.wfile.write(b)
+
         def do_GET(self):
             if urlparse(self.path).path in ("/", "/index.html"):
                 d = CONFIG.get("cards_dir") or HERE
@@ -360,6 +260,7 @@ def make_handler():
                 files = "".join("<option>%s</option>" % html.escape(n) for n in names) or "<option>— пусто —</option>"
                 return self._send(200, PAGE.replace("__FILES__", files))
             self._send(404, "нет страницы")
+
         def do_POST(self):
             path_only = urlparse(self.path).path
             if path_only == "/api/run":
@@ -377,6 +278,7 @@ def make_handler():
                 except Exception as e:
                     self._send(500, "ОШИБКА: %s" % e)
                 return
+
             if path_only == "/api/upload":
                 try:
                     ctype = self.headers.get("Content-Type", "")
@@ -397,7 +299,9 @@ def make_handler():
                 except Exception as e:
                     self._send(500, "ОШИБКА: %s" % e)
                 return
+
             self._send(404, "нет")
+
     return H
 
 def parse_multipart(ctype, raw):
@@ -431,7 +335,7 @@ def main():
         print("Закрой это окно, чтобы остановить программу.")
         HTTPServer(("127.0.0.1", PORT), make_handler()).serve_forever()
         return
-    if cmd in ("convert", "translate", "check"):
+    if cmd in ("convert", "remind", "check"):
         target = a[1] if len(a) > 1 else (CONFIG.get("cards_dir") or HERE)
         out = a[a.index("--out") + 1] if "--out" in a else None
         return run_cli(cmd, target, out)
