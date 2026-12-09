@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """URV Cards - карточки персонажей (urv-char v2). Windows + Termux, без зависимостей."""
-import json, os, re, sys, html, threading, subprocess, webbrowser
+import json, os, re, sys, html, threading, subprocess, webbrowser, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse
 
@@ -103,6 +103,19 @@ def map_to_urv(card):
     else:
         kept.append("lorebook")
 
+    # чужие ключи, которые уже разложены по полям urv — убираем дубли
+    for dup in ("spec", "spec_version", "first_mes", "alternate_greetings", "mes_example",
+                "system_prompt", "post_history_instructions", "character_book",
+                "creator_notes", "creator", "character_version", "extensions"):
+        out.pop(dup, None)
+
+    # обязательные поля рабочей карточки
+    out.setdefault("id", src.get("id") or "char_%d" % int(time.time() * 1000))
+    out.setdefault("lastModified", src.get("lastModified") or int(time.time() * 1000))
+    out.setdefault("systemPrompt", out.get("systemPrompt") or "")
+    out.setdefault("firstMessage", out.get("firstMessage") or [])
+    out.setdefault("exampleDialogue", out.get("exampleDialogue") or [])
+    out.setdefault("lorebook", out.get("lorebook") or {})
     out.setdefault("preInstruction", "roleplay")
     out.setdefault("npcs", {})
     out.setdefault("customSections", [])
@@ -143,6 +156,8 @@ def check_card(card):
         errs.append("в карточке есть «Капитан»")
     if card.get("type") and card.get("type") != "urv-char":
         errs.append("type не urv-char")
+    if not data.get("id"):
+        errs.append("нет поля id — приложение может не принять карточку")
     return errs
 
 def read_card(path):
@@ -192,7 +207,7 @@ body{background:#12101a;color:#eee;font:15px/1.5 system-ui,sans-serif;margin:0;p
 h1{font-size:22px;margin:0 0 4px}p.sub{color:#9a92b5;margin:0 0 22px}
 .card{background:#1b1826;border:1px solid #2c2840;border-radius:14px;padding:18px;margin:0 0 12px}
 label{display:flex;gap:10px;align-items:center;margin:8px 0}
-button{background:#7c5cff;color:#fff;border:0;border-radius:10px;padding:11px 20px;font-size:15px;cursor:pointer}
+button{background:#7c5cff;color:#fff;border:0;border-radius:10px;padding:11px 20px;font-size:15px;cursor:pointer;margin-right:8px}
 pre{background:#0d0b14;border-radius:10px;padding:12px;overflow:auto;max-height:320px;color:#bfe;white-space:pre-wrap}
 .drop{border:2px dashed #3a3350;border-radius:12px;padding:26px;text-align:center;color:#9a92b5;cursor:pointer}
 .drop.on{border-color:#7c5cff;color:#cfc}
@@ -210,7 +225,8 @@ __FILES__</select></div>
 <div class="card">
 <label><input type="checkbox" id="r" checked> Напоминание: как ИИ должен отвечать</label>
 <label><input type="checkbox" id="c"> Конвертация в urv-формат (из чуб и других)</label>
-<button onclick="goFile()">Выполнить с файлом</button></div>
+<button onclick="goSel()">Выполнить с выбранной карточкой</button>
+<button onclick="goFile()" style="background:#2a2440">Выполнить с файлом из дропа</button></div>
 
 <pre id="o">готов</pre>
 <script>
