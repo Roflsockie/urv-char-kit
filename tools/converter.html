@@ -19,16 +19,19 @@ button:disabled{opacity:.4}
 </head>
 <body>
 <h1>Конвертер карточки</h1>
-<p>Выбери .json карточку. Скрипт уберёт CSS из описания и оформит реплики. Лор, приветствия и поля не сокращаются.</p>
+<p>Выбери .json карточку. Скрипт уберёт CSS, почистит дубли, поставит правила формата в начало промпта и оформит реплики. Лор и приветствия не сокращаются.</p>
 <input type="file" id="f" accept=".json,.txt,application/json,text/plain">
 <label class="chk"><input type="checkbox" id="rf" checked> Переоформлять реплики (курсив, тире, каомодзи)</label>
+<label class="chk"><input type="checkbox" id="fm" checked> Правила формата — в начало промпта</label>
 <button id="go" disabled>Конвертировать</button>
 <button id="dl" class="sec" disabled>Скачать .json</button>
 <div id="log">Файл не выбран</div>
 <script>
 var KAO=['(≧▽≦)','(´｡• ᵕ •｡`)','(｡•̀ᴗ-)✧','(・ω・)','(´-ω-`)','(｡•́︿•̀｡)','(￣▽￣)'];
+var FMT='[Formatting — обязательный формат ответа]\n1. Действия и описания — *курсивом*.\n2. Речь — отдельной строкой, через тире: — «Текст.»\n3. Мысли — отдельным блоком кода.\n4. В конце реплики — одно каомодзи.\nНе пиши сплошными абзацами. Не пиши речь без тире.\nПример:\n*Она подняла глаза от книги и прищурилась.* — «Вы поздно.» — она вздохнула.\n```Опять он пришёл ночью.```\n(｡•́︿•̀｡)';
+var NOTE='Формат: действия *курсивом*, речь через тире, мысли блоком кода, в конце одно каомодзи.';
 var raw=null,name='card';
-var f=document.getElementById('f'),go=document.getElementById('go'),dl=document.getElementById('dl'),log=document.getElementById('log'),rf=document.getElementById('rf');
+var f=document.getElementById('f'),go=document.getElementById('go'),dl=document.getElementById('dl'),log=document.getElementById('log'),rf=document.getElementById('rf'),fmChk=document.getElementById('fm');
 function L(s){log.textContent+=s+'\n'}
 f.onchange=function(){var file=f.files[0];if(!file)return;name=(file.name||'card').replace(/\.[^.]+$/,'');var r=new FileReader();r.onload=function(){raw=r.result;go.disabled=false;log.textContent='Загружено: '+file.name+' ('+raw.length+' символов)\n'};r.readAsText(file,'utf-8')};
 function cleanHtml(s){
@@ -80,19 +83,24 @@ go.onclick=function(){
   log.textContent='';
   L('Было: '+raw.length+' символов');
   if(x.description&&/<style|{--|@keyframes/i.test(x.description)){var c=cleanHtml(x.description);L('CSS из description: было '+x.description.length+', стало '+c.length);if(c.length>30)x.description=c}
-  if(x.profile&&x.profile.appearance&&x.systemPrompt&&String(x.profile.appearance).indexOf(String(x.systemPrompt).slice(0,60))===0){x.profile.appearance='';L('Убран дубль в profile.appearance (копия systemPrompt)')}
+  if(x.profile&&x.profile.appearance&&x.systemPrompt&&String(x.profile.appearance).indexOf(String(x.systemPrompt).slice(0,60))===0){x.profile.appearance='';L('Убран дубль в profile.appearance')}
   var sp=String(x.systemPrompt||'');
-  if(!/\[Formatting\]/i.test(sp)){sp+='\n[Formatting]\nДействия и описания — *курсивом*. Речь — через тире. Мысли — отдельным блоком кода. В конце реплики одно каомодзи.';L('Добавлен блок [Formatting]')}
+  sp=sp.split('[Formatting').join('«FORMAT-BLOCK»');
+  var cut=sp.indexOf('«FORMAT-BLOCK»');
+  if(cut>-1){sp=sp.slice(0,cut);L('Старый блок [Formatting] из конца убран')}
+  if(fmChk.checked){sp=FMT+'\n\n'+sp.trim();L('Правила формата поставлены В НАЧАЛО промпта')}
+  else{sp=sp.trim()+'\n\n'+FMT}
   x.systemPrompt=sp;
+  x.systemNoteDesc=NOTE;
   var fm=Array.isArray(x.firstMessage)?x.firstMessage.slice():[];
   var inCount=fm.length;
-  if(!inCount){var ex=pullExamples(sp);if(ex.length){fm=ex;inCount=0;L('Приветствий в поле не было, вытянуто из [Examples]: '+ex.length)}}
+  if(!inCount){var ex=pullExamples(sp);if(ex.length){fm=ex;L('Приветствий не было, взяты из [Examples]: '+ex.length)}}
   if(rf.checked){fm=fm.map(function(t,i){return fmt(t,i)});L('Реплики переоформлены')}
   L('Приветствий: было '+inCount+', стало '+fm.length);
   x.firstMessage=fm;
   var loreBefore=Object.keys(x.lorebook||{}).length;
   x.type='urv-char';x.version=2;
-  var def={systemNoteDesc:'',reminderMessage:'',imagePrefix:'',visualMap:'',chatBackground:'',bgBlur:'0',bgOpacity:'1',npcs:{},customSections:[],exampleDialogue:[]};
+  var def={reminderMessage:'',imagePrefix:'',visualMap:'',chatBackground:'',bgBlur:'0',bgOpacity:'1',npcs:{},customSections:[],exampleDialogue:[]};
   for(var k in def){if(x[k]===undefined)x[k]=def[k]}
   if(!x.preInstruction)x.preInstruction='roleplay';
   if(!x.userOverride)x.userOverride={name:'Капитан',description:'',avatar:null};
@@ -102,8 +110,7 @@ go.onclick=function(){
   x.lastModified=Date.now();
   var out={type:'urv-char',version:2,data:x};
   var s=JSON.stringify(out,null,2);
-  L('Записей лора: было '+loreBefore+', стало '+Object.keys(x.lorebook||{}).length+' (не меняются)');
-  L('Приветствий: '+x.firstMessage.length);
+  L('Записей лора: было '+loreBefore+', стало '+Object.keys(x.lorebook||{}).length);
   L('Стало: '+s.length+' символов');
   L('Готово. Можно скачивать.');
   dl.disabled=false;
