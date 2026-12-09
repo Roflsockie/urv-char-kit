@@ -144,8 +144,9 @@ def convert_card(card):
             data[key] = [normalize_thoughts(v)[0] if isinstance(v, str) else v for v in val]
         elif isinstance(val, str) and val:
             data[key] = normalize_thoughts(val)[0]
+    # правило формата живёт в напоминании (стикере) — проверено на Кэсси 17:58
     data["reminderMessage"] = REF
-    rep["kept"].append("reminderMessage: эталон поставлен")
+    rep["kept"].append("reminderMessage (стикер): эталонная строка поставлена")
     raw = json.dumps(card, ensure_ascii=False)
     if "Капитан" in raw:
         card = json.loads(raw.replace("Капитан", "{{user}}"))
@@ -338,7 +339,6 @@ def process(card, opts):
     if opts.get("translate"):
         card = translate_card(card)
         log.append({"перевод": "готово"})
-    card.setdefault("data", {})["reminderMessage"] = REF
     log.append({"проверка": check_card(card) or "OK"})
     return card, log
 
