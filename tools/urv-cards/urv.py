@@ -121,10 +121,19 @@ def map_to_urv(card):
     return result, rep
 
 def set_reminder(card):
-    """Только напоминание: как ИИ должен отвечать. Другие поля не трогаем."""
+    """Напоминание: как ИИ должен отвечать. Другие поля не трогаем.
+    Если карточка в чужом формате — сначала приводим структуру к urv,
+    иначе приложение не увидит ни стикер, ни пресет."""
+    rep = {}
+    if card.get("type") != "urv-char" or not isinstance(card.get("data"), dict):
+        card, c = map_to_urv(card)
+        rep["структура"] = "карточка была в чужом формате, приведена к urv-char v2"
+        if c.get("filled"):
+            rep["заполнено"] = c["filled"]
     data = card.setdefault("data", {})
     data["reminderMessage"] = REF
-    return card, {"reminderMessage": "эталонная строка поставлена"}
+    rep["reminderMessage"] = "эталонная строка поставлена"
+    return card, rep
 
 def check_card(card):
     errs, data = [], (card.get("data") or {})
