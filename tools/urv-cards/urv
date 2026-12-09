@@ -1,0 +1,4 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# URV Cards для Termux: просто набери urv
+cd "$(dirname "$0")" || exit 1
+python3 urv.py serve
