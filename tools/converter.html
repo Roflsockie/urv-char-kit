@@ -75,6 +75,11 @@ function pullExamples(sys){
  parts.forEach(function(c){var mm=c.match(/\{\{char\}\}\s*:\s*([\s\S]*)/i);if(mm)out.push(mm[1].trim())});
  return out;
 }
+function dropOldFormat(sp){
+ var i=sp.lastIndexOf('[Formatting');
+ if(i>-1&&sp.length-i<900&&/каомодзи\.?\s*$/i.test(sp))return sp.slice(0,i).trim();
+ return sp;
+}
 go.onclick=function(){
  try{
   var d=JSON.parse(raw);
@@ -84,12 +89,9 @@ go.onclick=function(){
   L('Было: '+raw.length+' символов');
   if(x.description&&/<style|{--|@keyframes/i.test(x.description)){var c=cleanHtml(x.description);L('CSS из description: было '+x.description.length+', стало '+c.length);if(c.length>30)x.description=c}
   if(x.profile&&x.profile.appearance&&x.systemPrompt&&String(x.profile.appearance).indexOf(String(x.systemPrompt).slice(0,60))===0){x.profile.appearance='';L('Убран дубль в profile.appearance')}
-  var sp=String(x.systemPrompt||'');
-  sp=sp.split('[Formatting').join('«FORMAT-BLOCK»');
-  var cut=sp.indexOf('«FORMAT-BLOCK»');
-  if(cut>-1){sp=sp.slice(0,cut);L('Старый блок [Formatting] из конца убран')}
-  if(fmChk.checked){sp=FMT+'\n\n'+sp.trim();L('Правила формата поставлены В НАЧАЛО промпта')}
-  else{sp=sp.trim()+'\n\n'+FMT}
+  var sp=dropOldFormat(String(x.systemPrompt||'').trim());
+  if(fmChk.checked){sp=FMT+'\n\n'+sp;L('Правила формата — в НАЧАЛЕ промпта')}
+  else{sp=sp+'\n\n'+FMT;L('Правила формата — в конце промпта')}
   x.systemPrompt=sp;
   x.systemNoteDesc=NOTE;
   var fm=Array.isArray(x.firstMessage)?x.firstMessage.slice():[];
