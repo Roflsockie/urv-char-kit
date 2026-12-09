@@ -19,10 +19,11 @@ button:disabled{opacity:.4}
 </head>
 <body>
 <h1>Конвертер карточки</h1>
-<p>Выбери .json карточку. Скрипт уберёт CSS, почистит дубли, поставит правила формата в начало промпта и в системную заметку, оформит приветствия и примеры. Лор не сокращается.</p>
+<p>Выбери .json карточку. Скрипт уберёт CSS, почистит дубли, поставит правила формата в промпт, в системную заметку и в напоминание, оформит приветствия и примеры. Лор не сокращается.</p>
 <input type="file" id="f" accept=".json,.txt,application/json,text/plain">
 <label class="chk"><input type="checkbox" id="rf" checked> Переоформлять реплики и примеры</label>
 <label class="chk"><input type="checkbox" id="fm" checked> Правила формата — в начало промпта</label>
+<label class="chk"><input type="checkbox" id="rm" checked> Правило формата — в напоминание (с каждым сообщением)</label>
 <button id="go" disabled>Конвертировать</button>
 <button id="dl" class="sec" disabled>Скачать .json</button>
 <div id="log">Файл не выбран</div>
@@ -30,8 +31,9 @@ button:disabled{opacity:.4}
 var KAO=['(≧▽≦)','(´｡• ᵕ •｡`)','(｡•̀ᴗ-)✧','(・ω・)','(´-ω-`)','(｡•́︿•̀｡)','(￣▽￣)'];
 var FMT='[Formatting — обязательный формат ответа]\n1. Действия и описания — *курсивом*.\n2. Речь — отдельной строкой, через тире: — «Текст.»\n3. Мысли — отдельным блоком кода.\n4. В конце реплики — одно каомодзи.\nНе пиши сплошными абзацами. Не пиши речь без тире.\nПример правильного ответа:\n*Она подняла глаза от книги и прищурилась.* — «Вы поздно.» — она вздохнула и отложила перо.\n```Опять он пришёл ночью.```\n(｡•́︿•̀｡)';
 var NOTE='Формат ответа: действия и описания — *курсивом*, речь — через тире: — «...», мысли — отдельным блоком кода, в конце реплики одно каомодзи. Не пиши сплошными абзацами.';
+var REMIND='Формат: *действия* курсивом, речь — через тире «...», мысли блоком кода, в конце каомодзи. Не пиши абзацами.';
 var raw=null,name='card';
-var f=document.getElementById('f'),go=document.getElementById('go'),dl=document.getElementById('dl'),log=document.getElementById('log'),rf=document.getElementById('rf'),fmChk=document.getElementById('fm');
+var f=document.getElementById('f'),go=document.getElementById('go'),dl=document.getElementById('dl'),log=document.getElementById('log'),rf=document.getElementById('rf'),fmChk=document.getElementById('fm'),rmChk=document.getElementById('rm');
 function L(s){log.textContent+=s+'\n'}
 f.onchange=function(){var file=f.files[0];if(!file)return;name=(file.name||'card').replace(/\.[^.]+$/,'');var r=new FileReader();r.onload=function(){raw=r.result;go.disabled=false;log.textContent='Загружено: '+file.name+' ('+raw.length+' символов)\n'};r.readAsText(file,'utf-8')};
 function cleanHtml(s){
@@ -79,11 +81,11 @@ function fixExamples(sp){
  var m=sp.match(/(\[(?:examples?|прим[^\]]*)\][\s\S]*)$/i);
  if(!m)return sp;
  var head=sp.slice(0,sp.length-m[1].length);
- var parts=m[1].split(/<START>/i),out=[],changed=0;
+ var parts=m[1].split(/<START>/i),out=[];
  for(var i=0;i<parts.length;i++){
    var ch=parts[i];
    var mm=ch.match(/^([\s\S]*?\{\{char\}\}\s*:\s*)([\s\S]*)$/);
-   if(mm&&mm[2].trim().length>40){out.push(mm[1]+fmt(mm[2].trim(),i));changed++}
+   if(mm&&mm[2].trim().length>40){out.push(mm[1]+fmt(mm[2].trim(),i))}
    else out.push(ch);
  }
  return head+out.join('<START>');
@@ -108,7 +110,8 @@ go.onclick=function(){
   else{sp=sp+'\n\n'+FMT;L('Правила формата — в конце промпта')}
   x.systemPrompt=sp;
   x.systemNoteDesc=NOTE;
-  L('Системная заметка заполнена правилом формата');
+  L('Системная заметка заполнена');
+  if(rmChk.checked){x.reminderMessage=REMIND;L('Напоминание: правило формата добавлено')}
   var fm2=Array.isArray(x.firstMessage)?x.firstMessage.slice():[];
   var inCount=fm2.length;
   if(!inCount){var ex=pullExamples(sp);if(ex.length){fm2=ex;L('Приветствий не было, взяты из примеров: '+ex.length)}}
@@ -117,7 +120,7 @@ go.onclick=function(){
   x.firstMessage=fm2;
   var loreBefore=Object.keys(x.lorebook||{}).length;
   x.type='urv-char';x.version=2;
-  var def={reminderMessage:'',imagePrefix:'',visualMap:'',chatBackground:'',bgBlur:'0',bgOpacity:'1',npcs:{},customSections:[],exampleDialogue:[]};
+  var def={imagePrefix:'',visualMap:'',chatBackground:'',bgBlur:'0',bgOpacity:'1',npcs:{},customSections:[],exampleDialogue:[]};
   for(var k in def){if(x[k]===undefined)x[k]=def[k]}
   if(!x.preInstruction)x.preInstruction='roleplay';
   if(!x.userOverride)x.userOverride={name:'Капитан',description:'',avatar:null};
