@@ -1016,6 +1016,8 @@ def build_catalog_for(root, kind="input"):
         else:
             labels = [_language_label(card),
                       ("напоминание есть" if _reminder_text_of(card).strip() else "без напоминания")]
+            if is_urv:
+                labels = labels + ["URV v2"]
         items.append({
             "file": rel,
             "name": name or "Без имени",
@@ -1044,9 +1046,16 @@ def inside_dir(abs_path, root):
         return False
     return bool(rel) and rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
 
-def resolve_card_path(rel):
+def resolve_card_path(rel, dir_key=None):
     raw = unquote(str(rel or "")).replace("\\", "/").lstrip("/")
-    for root in (INPUT_DIR, OUT_DIR):
+    roots = []
+    if dir_key == "input":
+        roots = [INPUT_DIR]
+    elif dir_key == "output":
+        roots = [OUT_DIR]
+    else:
+        roots = [INPUT_DIR, OUT_DIR]
+    for root in roots:
         abs_path = os.path.abspath(os.path.join(root, *raw.split("/"))) if raw else root
         if inside_dir(abs_path, root) and os.path.isfile(abs_path):
             return abs_path
@@ -1088,28 +1097,55 @@ def diff_cards(before, after):
         if a.get(k) != b.get(k)
     ]
 
-def run_action(rel, action, preview=False):
-    """Одно действие над карточкой. Исходник не трогаем, пишем в output/<action> рядом.
-    preview=True: для remind вернуть предпросмотр без записи файла."""
-    abs_path = resolve_card_path(rel)
+def run_batch(rel, actions, preview=False, dir_key=None):
+    """Несколько действий над карточкой по порядку: конвертация, напоминание, проверка.
+    Исходник не трогаем, пишем результат в output/<имя файла>."""
+    abs_path = resolve_card_path(rel, dir_key)
     card = read_card(abs_path)
     before = json.loads(json.dumps(card, ensure_ascii=False))
+    order = ["convert", "remind", "check"]
+    run_list = []
+    for a in order:
+        if a in (actions or []) and a not in run_list:
+            run_list.append(a)
     log = []
-    rep = {}
-    if action == "convert":
-        card, rep = map_to_urv(card)
-        log.append({"конвертация": rep})
-    elif action == "remind":
-        card, rep = set_reminder(card)
-        log.append({"напоминание": rep})
-    elif action != "check":
-        raise ValueError("неизвестное действие: " + str(action))
-    diff = [] if action == "check" else diff_cards(before, card)
-    result = check_card(card) or ["проверка пройдена"]
+    check_result = None
+    remind_details = {}
+    has_write = False
+    for action in run_list:
+        if action == "convert":
+            card, rep = map_to_urv(card)
+            log.append({"конвертация": rep})
+            has_write = True
+        elif action == "remind":
+            card, rep = set_reminder(card)
+            log.append({"напоминание": rep})
+            has_write = True
+            remind_details = {
+                "removed_lines": rep.get("removed_lines", []),
+                "removed_chars": rep.get("removed_chars", 0),
+                "system_prompt_empty": rep.get("system_prompt_empty", False),
+                "reminder_len": rep.get("reminder_len", 0),
+                "reminder_text": REF,
+                "has_rules": rep.get("has_rules", False),
+                "name": rep.get("name", ""),
+            }
+        elif action == "check":
+            errs = check_card(card)
+            res = errs if errs else ["проверка пройдена"]
+            log.append({"проверка": res})
+            check_result = res
+        else:
+            raise ValueError("неизвестное действие: " + str(action))
+    if check_result is None:
+        check_result = check_card(card)
+        if not check_result:
+            check_result = ["проверка пройдена"]
+    diff = [] if not has_write else diff_cards(before, card)
     written = None
     note = ""
-    if action != "check" and not preview:
-        out_dir = os.path.join(OUT_DIR, action)
+    if has_write and not preview:
+        out_dir = OUT_DIR
         os.makedirs(out_dir, exist_ok=True)
         target = os.path.join(out_dir, os.path.basename(abs_path))
         fresh = json.dumps(card, ensure_ascii=False, indent=2)
@@ -1125,25 +1161,27 @@ def run_action(rel, action, preview=False):
             write_card(card, target)
         written = os.path.relpath(target, HERE).replace(os.sep, "/")
     resp = {
-        "action": action,
+        "action": run_list[0] if len(run_list) == 1 else "batch",
+        "actions": run_list,
         "file": rel_lib(abs_path),
         "diff": diff,
         "log": log,
-        "check": result,
+        "check": check_result,
         "written": written,
         "unchanged": not diff,
         "note": note,
         "preview": preview,
     }
-    if action == "remind":
-        resp["removed_lines"] = rep.get("removed_lines", [])
-        resp["removed_chars"] = rep.get("removed_chars", 0)
-        resp["system_prompt_empty"] = rep.get("system_prompt_empty", False)
-        resp["reminder_len"] = rep.get("reminder_len", 0)
-        resp["reminder_text"] = REF
-        resp["has_rules"] = rep.get("has_rules", False)
-        resp["name"] = rep.get("name", "")
+    if "remind" in run_list:
+        resp.update(remind_details)
     return resp
+
+
+def run_action(rel, action, preview=False, dir_key=None):
+    return run_batch(rel, [action], preview=preview, dir_key=dir_key)
+
+
+
 
 PAGE = r"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -1238,10 +1276,10 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
   <div class="sel">
     <div class="who" id="selName">Ничего не выбрано<small>Нажми на карточку ниже</small></div>
     <div class="actions">
-      <button id="bRemind" class="primary" disabled>Напоминание</button>
-      <button id="bConvert" disabled>Конвертация</button>
-      <button id="bCheck" class="ghost" disabled>Проверка</button>
-      <button id="bSave" class="primary" hidden>Сохранить</button>
+      <label class="cbLabel"><input type="checkbox" id="cbConvert" disabled> Конвертация</label>
+      <label class="cbLabel"><input type="checkbox" id="cbRemind" disabled> Напоминание</label>
+      <label class="cbLabel"><input type="checkbox" id="cbCheck" disabled> Проверка</label>
+      <button id="bRun" class="primary" disabled>Выполнить</button>
     </div>
   </div>
   <p class="desc" id="selDesc"></p>
@@ -1281,9 +1319,9 @@ var activeTab = (function(){ try { return localStorage.getItem('urv_tab') || 'in
 var q = document.getElementById('q'), grid = document.getElementById('grid');
 var count = document.getElementById('count'), empty = document.getElementById('empty');
 var selName = document.getElementById('selName'), selDesc = document.getElementById('selDesc');
-var bRemind = document.getElementById('bRemind'), bConvert = document.getElementById('bConvert');
-var bCheck = document.getElementById('bCheck');
-var bSave = document.getElementById('bSave');
+var cbConvert = document.getElementById('cbConvert'), cbRemind = document.getElementById('cbRemind');
+var cbCheck = document.getElementById('cbCheck');
+var bRun = document.getElementById('bRun');
 var bRefresh = document.getElementById('bRefresh');
 var bHomeTop = document.getElementById('bHomeTop');
 var bHomeBottom = document.getElementById('bHomeBottom');
@@ -1340,11 +1378,15 @@ function select(file){
     ' · приветствий: ' + selected.greetings + '</small>';
   selDesc.textContent = selected.description || '';
   var isOutput = selected.tab === 'output';
-  bRemind.disabled = isOutput;
-  bConvert.disabled = isOutput;
-  bCheck.disabled = false;
-  bRemind.title = isOutput ? 'Карточка уже обработана' : '';
-  bConvert.title = isOutput ? 'Карточка уже обработана' : '';
+  cbConvert.disabled = isOutput;
+  cbRemind.disabled = isOutput;
+  cbCheck.disabled = false;
+  cbConvert.title = isOutput ? 'Карточка уже обработана' : '';
+  cbRemind.title = isOutput ? 'Карточка уже обработана' : '';
+  cbConvert.checked = false;
+  cbRemind.checked = false;
+  cbCheck.checked = false;
+  updateRunBtn();
   Array.prototype.forEach.call(grid.querySelectorAll('.card'), function(el){
     el.setAttribute('aria-pressed', el.getAttribute('data-file') === selected.file ? 'true' : 'false');
   });
@@ -1355,7 +1397,9 @@ function row(cell, cls){ return '<td class="' + cls + '">' + esc(cell) + '</td>'
 function show(data){
   lastResult = data;
   result.classList.add('on');
-  resTitle.textContent = {remind:'Напоминание', convert:'Конвертация', check:'Проверка'}[data.action] || 'Результат';
+  var names = {remind:'Напоминание', convert:'Конвертация', check:'Проверка'};
+  var acts = (data.actions && data.actions.length) ? data.actions : (data.action ? [data.action] : []);
+  resTitle.textContent = acts.length ? acts.map(function(a){ return names[a] || a; }).join(' + ') : 'Результат';
   if(data.diff && data.diff.length){
     changes.innerHTML = '<tr><th>Поле</th><th>Было</th><th>Стало</th></tr>' + data.diff.map(function(c){
       return '<tr>' + row(c.field, '') + row(c.before, 'before') + row(c.after, 'after') + '</tr>';
@@ -1370,38 +1414,23 @@ function show(data){
   checkLine.textContent = chk.length ? 'Проверка: ' + chk.join('; ') : '';
 }
 
-function act(action){
+function updateRunBtn(){ if(bRun) bRun.disabled = !(cbConvert.checked || cbRemind.checked || cbCheck.checked); }
+if(cbConvert) cbConvert.addEventListener('change', updateRunBtn);
+if(cbRemind) cbRemind.addEventListener('change', updateRunBtn);
+if(cbCheck) cbCheck.addEventListener('change', updateRunBtn);
+
+function runSelected(){
   if(!selected) return;
-  if(action === 'remind'){
-    [bRemind, bConvert, bCheck].forEach(function(b){ b.disabled = true; });
-    bSave.hidden = true;
-    resTitle.textContent = 'Предпросмотр…';
-    result.classList.add('on'); changes.innerHTML = ''; log.textContent = '…';
-    outPath.textContent = ''; checkLine.textContent = '';
-    fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({file: selected.file, action: 'remind', preview: true})})
-      .then(function(r){ return r.json(); })
-      .then(function(d){
-        if(d.error) throw new Error(d.error);
-        showPreview(d);
-      })
-      .catch(function(e){
-        resTitle.textContent = 'Ошибка';
-        changes.innerHTML = ''; checkLine.textContent = '';
-        log.textContent = String(e && e.message ? e.message : e);
-        outPath.textContent = '';
-      })
-      .then(function(){
-        [bRemind, bConvert, bCheck].forEach(function(b){ b.disabled = false; });
-      });
-    return;
-  }
-  [bRemind, bConvert, bCheck].forEach(function(b){ b.disabled = true; });
+  var actions = [];
+  if(cbConvert.checked) actions.push('convert');
+  if(cbRemind.checked) actions.push('remind');
+  if(cbCheck.checked) actions.push('check');
+  if(!actions.length) return;
+  [cbConvert, cbRemind, cbCheck, bRun].forEach(function(b){ if(b) b.disabled = true; });
   resTitle.textContent = 'Работаю…';
-  result.classList.add('on'); changes.innerHTML = ''; log.textContent = '…';
-  outPath.textContent = ''; checkLine.textContent = '';
+  result.classList.add('on'); changes.innerHTML = ''; log.textContent = '…'; outPath.textContent = ''; checkLine.textContent = '';
   fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({file: selected.file, action: action})})
+    body: JSON.stringify({file: selected.file, actions: actions, dir: selected.tab})})
     .then(function(r){ return r.json(); })
     .then(function(d){
       if(d.error) throw new Error(d.error);
@@ -1414,57 +1443,15 @@ function act(action){
       outPath.textContent = '';
     })
     .then(function(){
-      [bRemind, bConvert, bCheck].forEach(function(b){ b.disabled = false; });
+      var isOutput = selected && selected.tab === 'output';
+      cbConvert.disabled = isOutput;
+      cbRemind.disabled = isOutput;
+      cbCheck.disabled = false;
+      updateRunBtn();
     });
 }
+if(bRun) bRun.addEventListener('click', runSelected);
 
-function showPreview(d){
-  lastResult = d;
-  result.classList.add('on');
-  resTitle.textContent = 'Предпросмотр: напоминание';
-  var removedHtml = '';
-  if(d.removed_lines && d.removed_lines.length){
-    removedHtml = '<tr><th colspan="3">Удалено из systemPrompt:</th></tr>' +
-      d.removed_lines.map(function(l){ return '<tr><td colspan="3" class="before">' + esc(l) + '</td></tr>'; }).join('');
-  } else {
-    removedHtml = '<tr><td colspan="3" class="note">в systemPrompt правил формата не было</td></tr>';
-  }
-  changes.innerHTML = removedHtml +
-    '<tr><td colspan="3" class="note">Новый reminder (' + d.reminder_len + ' симв.): ' + esc(d.reminder_text || '') + '</td></tr>';
-  log.textContent = (d.log || []).map(function(x){ return JSON.stringify(x, null, 2); }).join('\n');
-  outPath.textContent = '';
-  checkLine.textContent = 'Удалено символов: ' + (d.removed_chars || 0) + '; systemPrompt пуст: ' + (d.system_prompt_empty ? 'да' : 'нет');
-  bSave.hidden = false;
-  bSave.onclick = function(){ saveRemind(); };
-}
-
-function saveRemind(){
-  if(!selected) return;
-  [bRemind, bConvert, bCheck, bSave].forEach(function(b){ b.disabled = true; });
-  resTitle.textContent = 'Сохраняю…';
-  fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({file: selected.file, action: 'remind'})})
-    .then(function(r){ return r.json(); })
-    .then(function(d){
-      if(d.error) throw new Error(d.error);
-      show(d);
-      bSave.hidden = true;
-    })
-    .catch(function(e){
-      resTitle.textContent = 'Ошибка';
-      changes.innerHTML = ''; checkLine.textContent = '';
-      log.textContent = String(e && e.message ? e.message : e);
-      outPath.textContent = '';
-    })
-    .then(function(){
-      [bRemind, bConvert, bCheck].forEach(function(b){ b.disabled = false; });
-      bSave.disabled = false;
-    });
-}
-
-bRemind.addEventListener('click', function(){ act('remind'); });
-bConvert.addEventListener('click', function(){ act('convert'); });
-bCheck.addEventListener('click', function(){ act('check'); });
 q.addEventListener('input', render);
 
 function applyTab(){
@@ -1637,7 +1624,12 @@ def make_handler():
             if p == "/api/run":
                 try:
                     req = json.loads(raw.decode("utf-8"))
-                    return self._json(200, run_action(req.get("file", ""), req.get("action", ""), preview=bool(req.get("preview"))))
+                    if "actions" in req:
+                        actions = req.get("actions")
+                    else:
+                        actions = [req.get("action", "")]
+                    dir_key = req.get("dir")
+                    return self._json(200, run_batch(req.get("file", ""), actions, preview=bool(req.get("preview")), dir_key=dir_key))
                 except Exception as e:
                     return self._json(500, {"error": str(e)})
             return self._json(404, {"error": "нет такого адреса"})
@@ -1705,7 +1697,7 @@ class QuietHTTPServer(HTTPServer):
     allow_reuse_address = (os.name != "nt")
 
 def prepare_dirs():
-    for folder in (INPUT_DIR, os.path.join(OUT_DIR, "remind"), os.path.join(OUT_DIR, "convert")):
+    for folder in (INPUT_DIR, OUT_DIR):
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError:
