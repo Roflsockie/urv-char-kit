@@ -828,26 +828,130 @@ def walk_json(dir_path, out, depth=0, ignored=None):
             elif ignored is not None:
                 ignored.append(abs_path)
 
-def build_catalog():
-    root = os.path.abspath(catalog_root())
-    from_input = root == os.path.abspath(INPUT_DIR)
+def _card_data(card):
+    if isinstance(card, dict):
+        if isinstance(card.get("data"), dict):
+            d = card["data"]
+            if isinstance(d.get("data"), dict):
+                d = d["data"]
+            return d
+        return card
+    return {}
+
+def _reminder_text_of(card):
+    """Текст напоминания из самой карточки: работает и для urv, и для исходного формата."""
+    if not isinstance(card, dict):
+        return ""
+    if card.get("type") == "urv-char" and isinstance(card.get("data"), dict):
+        d = card["data"]
+        for key in ("reminderMessage", "reminder_message"):
+            val = d.get(key)
+            if isinstance(val, str):
+                return val
+            if val not in (None, "", [], {}):
+                return str(val)
+        return ""
+    d = _card_data(card)
+    if isinstance(d, dict):
+        for key in ("post_history_instructions", "postHistoryInstructions",
+                    "reminderMessage", "reminder_message"):
+            val = d.get(key)
+            if isinstance(val, str):
+                return val
+            if val not in (None, "", [], {}):
+                return str(val)
+    for key in ("post_history_instructions", "postHistoryInstructions",
+                "reminderMessage", "reminder_message"):
+        val = card.get(key)
+        if isinstance(val, str):
+            return val
+        if val not in (None, "", [], {}):
+            return str(val)
+    return ""
+
+def _format_label(card):
+    if not isinstance(card, dict):
+        return "другой формат"
+    if card.get("type") == "urv-char" and isinstance(card.get("data"), dict):
+        ver = card.get("version")
+        if ver is None:
+            ver = card.get("data", {}).get("version")
+        if ver is None:
+            return "URV"
+        return "URV v%s" % ver
+    # spec читаем и из карточки, и из data
+    spec_name = None
+    for obj in (card, _card_data(card)):
+        if isinstance(obj, dict):
+            if spec_name is None:
+                spec_name = obj.get("spec")
+    if spec_name == "chara_card_v2":
+        return "Character Card v2"
+    if spec_name == "chara_card_v1":
+        return "Character Card v1"
+    # плоская v1
+    for obj in (card, _card_data(card)):
+        if isinstance(obj, dict) and ("char_name" in obj or "char_persona" in obj):
+            return "Character Card v1"
+    return "другой формат"
+
+def _language_label(card):
+    if not isinstance(card, dict):
+        return "?"
+    d = _card_data(card)
+    if not isinstance(d, dict):
+        d = {}
+    parts = []
+    for key in ("systemPrompt", "system_prompt", "description", "systemNoteDesc", "scenario"):
+        val = d.get(key)
+        if isinstance(val, str):
+            parts.append(val)
+    fm = (d.get("firstMessage") or d.get("first_mes") or d.get("first_message")
+          or d.get("char_greeting"))
+    if isinstance(fm, list):
+        for x in fm:
+            if isinstance(x, str):
+                parts.append(x)
+    elif isinstance(fm, str):
+        parts.append(fm)
+    alt = d.get("alternate_greetings")
+    if isinstance(alt, list):
+        for x in alt:
+            if isinstance(x, str):
+                parts.append(x)
+    text = " ".join(parts)
+    cyr = len(re.findall(r"[А-Яа-яЁё]", text))
+    lat = len(re.findall(r"[A-Za-z]", text))
+    if cyr + lat == 0:
+        return "?"
+    return "RU" if cyr > lat else "EN"
+
+def build_catalog_for(root, kind="input"):
+    root = os.path.abspath(root)
     files = []
     ignored = []
-    walk_json(root, files, ignored=ignored)
-    # Один понятный лог на каждый обход: путь и сколько файлов найдено.
+    if os.path.isdir(root):
+        walk_json(root, files, ignored=ignored)
     log_line("Каталог: %s — найдено файлов: %d (json)%s" % (
         root, len(files),
         ("; проигнорировано: %d (%s)" % (len(ignored), ", ".join(os.path.basename(x) for x in ignored))) if ignored else ""))
-    items, broken = [], []
+    items = []
     for abs_path in files:
-        rel = rel_lib(abs_path)
+        rel = os.path.relpath(abs_path, root).replace(os.sep, "/")
         basename = os.path.basename(abs_path)
         stem = os.path.splitext(basename)[0]
         try:
             with open(abs_path, encoding="utf-8-sig") as f:
                 card = json.load(f)
+            parsed = True
         except Exception:
-            broken.append({"file": rel, "error": "файл не читается как JSON"})
+            parsed = False
+            card = None
+        if not parsed:
+            if kind == "input":
+                labels = ["битый JSON", "без напоминания"]
+            else:
+                labels = ["?", "без напоминания"]
             items.append({
                 "file": rel,
                 "name": stem,
@@ -858,19 +962,16 @@ def build_catalog():
                 "mark": "битый JSON",
                 "badge": "битый JSON",
                 "format": "broken",
+                "tab": kind,
+                "labels": labels,
             })
             continue
-        if isinstance(card, dict):
-            if isinstance(card.get("data"), dict):
-                d = card["data"]
-                if isinstance(d.get("data"), dict):
-                    d = d["data"]
-            else:
-                d = card
-        else:
-            d = {}
+        d = _card_data(card)
         if not isinstance(d, dict) or not d:
-            broken.append({"file": rel, "error": "в файле нет объекта data"})
+            if kind == "input":
+                labels = ["битый JSON", "без напоминания"]
+            else:
+                labels = ["?", "без напоминания"]
             items.append({
                 "file": rel,
                 "name": stem,
@@ -881,6 +982,8 @@ def build_catalog():
                 "mark": "битый JSON",
                 "badge": "битый JSON",
                 "format": "broken",
+                "tab": kind,
+                "labels": labels,
             })
             continue
         is_urv = (isinstance(card, dict) and card.get("type") == "urv-char"
@@ -899,6 +1002,12 @@ def build_catalog():
         elif d.get("first_mes"):
             greetings = max(greetings, 1)
         mark = None if is_urv else "чужой формат"
+        if kind == "input":
+            labels = [_format_label(card),
+                      ("напоминание есть" if _reminder_text_of(card).strip() else "без напоминания")]
+        else:
+            labels = [_language_label(card),
+                      ("напоминание есть" if _reminder_text_of(card).strip() else "без напоминания")]
         items.append({
             "file": rel,
             "name": name or "Без имени",
@@ -909,25 +1018,39 @@ def build_catalog():
             "mark": mark,
             "badge": mark,
             "format": "urv-char" if is_urv else "foreign",
+            "tab": kind,
+            "labels": labels,
         })
     items.sort(key=lambda x: x["name"].lower())
-    note = "Карточки: " + ("input" if from_input else "nsfw-cards-lib/cards")
-    return {"items": items, "broken": broken, "total": len(items), "missing": not os.path.isdir(root),
-            "source": "input" if from_input else "lib", "note": note,
-            "libDir": os.path.relpath(root, PROJECT).replace(os.sep, "/")}
+    return {"items": items, "total": len(items), "missing": not os.path.isdir(root)}
+
+def build_catalog():
+    """Совместимость: каталог входных карточек."""
+    return build_catalog_for(INPUT_DIR, "input")
+
+def inside_dir(abs_path, root):
+    root = os.path.abspath(root)
+    try:
+        rel = os.path.relpath(abs_path, root)
+    except ValueError:
+        return False
+    return bool(rel) and rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
 
 def resolve_card_path(rel):
     raw = unquote(str(rel or "")).replace("\\", "/").lstrip("/")
-    abs_path = os.path.abspath(os.path.join(catalog_root(), *raw.split("/"))) if raw else catalog_root()
-    if not inside_lib(abs_path) or not os.path.isfile(abs_path):
-        raise ValueError("карточка не найдена в каталоге")
-    return abs_path
+    for root in (INPUT_DIR, OUT_DIR):
+        abs_path = os.path.abspath(os.path.join(root, *raw.split("/"))) if raw else root
+        if inside_dir(abs_path, root) and os.path.isfile(abs_path):
+            return abs_path
+    raise ValueError("карточка не найдена в каталоге")
 
 def resolve_avatar_path(rel):
-    abs_path = os.path.abspath(os.path.join(catalog_root(), unquote(str(rel or "")).replace("\\", "/")))
-    if not inside_lib(abs_path) or not os.path.isfile(abs_path) or image_mime(abs_path) == "application/octet-stream":
-        raise ValueError("картинка не найдена в каталоге")
-    return abs_path
+    raw = unquote(str(rel or "")).replace("\\", "/").lstrip("/")
+    for root in (INPUT_DIR, OUT_DIR, catalog_root()):
+        abs_path = os.path.abspath(os.path.join(root, raw))
+        if inside_dir(abs_path, root) and os.path.isfile(abs_path) and image_mime(abs_path) != "application/octet-stream":
+            return abs_path
+    raise ValueError("картинка не найдена в каталоге")
 
 def display_value(value):
     if value is None:
@@ -1075,6 +1198,13 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .note{color:var(--muted);font-size:16px}
 .empty{color:var(--muted);padding:26px 0}
 @media (max-width:560px){.wrap{padding:24px 16px 70px}h1{font-size:27px}.grid{grid-template-columns:1fr 1fr;gap:12px}.actions{margin-left:0;width:100%}}
+.tabs{display:flex;gap:10px;margin-bottom:16px;flex-wrap:wrap}
+.tab{background:transparent;border:1px solid var(--line);color:#cdd6ea;border-radius:12px;padding:10px 16px;cursor:pointer;font-size:17px}
+.tab.active{background:var(--accent);color:#0a1018;font-weight:600;border-color:transparent}
+.tabCount{display:inline-block;margin-left:8px;background:#0f141d;color:#b3bdd4;border-radius:999px;padding:1px 8px;font-size:15px}
+.tab.active .tabCount{background:rgba(0,0,0,.18);color:#0a1018}
+.labels{display:flex;flex-wrap:wrap;gap:6px;margin:0 14px 8px;font-size:14px;color:var(--muted)}
+.label{background:#0f141d;border:1px solid #252e3e;border-radius:999px;padding:2px 8px;white-space:nowrap}
 </style></head><body><div class="wrap">
 <div class="kicker">urv-char v2 · каталог и правка</div>
 <h1>Каталог <span>карточек</span></h1>
@@ -1107,11 +1237,17 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
   </div>
 </div>
 
+<div class="tabs" id="tabs">
+  <button class="tab" type="button" data-tab="input">Входные <span class="tabCount" id="cntInput">0</span></button>
+  <button class="tab" type="button" data-tab="output">Готовые <span class="tabCount" id="cntOutput">0</span></button>
+</div>
 <div class="grid" id="grid"></div>
 <div class="empty" id="empty" hidden>Ничего не найдено. Попробуй другое слово.</div>
 </div>
 <script>
 var items = [], selected = null;
+var itemsByTab = {input: [], output: []};
+var activeTab = (function(){ try { return localStorage.getItem('urv_tab') || 'input'; } catch(e){ return 'input'; } })();
 var q = document.getElementById('q'), grid = document.getElementById('grid');
 var count = document.getElementById('count'), empty = document.getElementById('empty');
 var selName = document.getElementById('selName'), selDesc = document.getElementById('selDesc');
@@ -1144,11 +1280,12 @@ function render(){
   count.textContent = list.length + ' из ' + items.length;
   grid.innerHTML = list.map(function(i){
     var cover = coverSrc(i) ? '<img src="' + esc(coverSrc(i)) + '" alt="" loading="lazy" onerror="this.remove()">' : '';
-    var markHtml = i.mark ? '<div class="mark" style="font-size:13px;color:var(--muted);margin:0 14px 10px">' + esc(i.mark) + '</div>' : '';
+    var labelsHtml = (i.labels && i.labels.length) ? '<div class="labels">' + i.labels.map(function(l){ return '<span class="label">' + esc(l) + '</span>'; }).join('') + '</div>' : '';
     return '<button class="card" type="button" data-file="' + esc(i.file) + '" aria-pressed="' +
       (selected && selected.file === i.file ? 'true' : 'false') + '">' +
       '<div class="cover"><span class="letter">' + esc((i.name || '?').slice(0, 1).toUpperCase()) + '</span>' + cover + '</div>' +
       '<div class="name">' + esc(i.name) + '</div>' +
+      labelsHtml +
       (i.mark ? '<div class="tags"><span class="tag">' + esc(i.mark) + '</span></div>' : '<div class="tags">' + i.tags.slice(0, 4).map(function(t){return '<span class="tag">' + esc(t) + '</span>';}).join('') + '</div>') +
       '</button>';
   }).join('');
@@ -1165,7 +1302,12 @@ function select(file){
   selName.innerHTML = esc(selected.name) + (selected.mark ? ' <small style="color:var(--muted)">· ' + esc(selected.mark) + '</small>' : '') + '<small>' + esc(selected.file) +
     ' · приветствий: ' + selected.greetings + '</small>';
   selDesc.textContent = selected.description || '';
-  bRemind.disabled = false; bConvert.disabled = false; bCheck.disabled = false;
+  var isOutput = selected.tab === 'output';
+  bRemind.disabled = isOutput;
+  bConvert.disabled = isOutput;
+  bCheck.disabled = false;
+  bRemind.title = isOutput ? 'Карточка уже обработана' : '';
+  bConvert.title = isOutput ? 'Карточка уже обработана' : '';
   Array.prototype.forEach.call(grid.querySelectorAll('.card'), function(el){
     el.setAttribute('aria-pressed', el.getAttribute('data-file') === selected.file ? 'true' : 'false');
   });
@@ -1286,19 +1428,34 @@ bConvert.addEventListener('click', function(){ act('convert'); });
 bCheck.addEventListener('click', function(){ act('check'); });
 q.addEventListener('input', render);
 
+function applyTab(){
+  items = itemsByTab[activeTab] || [];
+  Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(el){
+    el.classList.toggle('active', el.getAttribute('data-tab') === activeTab);
+  });
+  try { localStorage.setItem('urv_tab', activeTab); } catch(e){}
+  render();
+}
+
 function loadCatalog(){
   count.textContent = 'обновляю…';
   fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'})
     .then(function(r){ return r.json(); })
     .then(function(d){
-      items = d.items || [];
-      render();
-      if(items.length && !selected) select(items[0].file);
+      itemsByTab.input = (d.input && d.input.items) ? d.input.items.map(function(i){ i.tab = 'input'; return i; }) : [];
+      itemsByTab.output = (d.output && d.output.items) ? d.output.items.map(function(i){ i.tab = 'output'; return i; }) : [];
+      var ci = document.getElementById('cntInput'); if(ci) ci.textContent = itemsByTab.input.length;
+      var co = document.getElementById('cntOutput'); if(co) co.textContent = itemsByTab.output.length;
+      applyTab();
+      if((itemsByTab[activeTab] || []).length && !selected) select(itemsByTab[activeTab][0].file);
     })
     .catch(function(e){
       count.textContent = 'не смог прочитать каталог: ' + e;
     });
 }
+Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(el){
+  el.addEventListener('click', function(){ activeTab = el.getAttribute('data-tab'); applyTab(); });
+});
 if(bRefresh) bRefresh.addEventListener('click', loadCatalog);
 loadCatalog();
 </script></body></html>
@@ -1330,7 +1487,10 @@ def make_handler():
                 return self._json(200, {"app": "urv-cards"})
             if p == "/api/catalog":
                 try:
-                    return self._json(200, build_catalog())
+                    return self._json(200, {
+                        "input": build_catalog_for(INPUT_DIR, "input"),
+                        "output": build_catalog_for(OUT_DIR, "output"),
+                    })
                 except Exception as e:
                     return self._json(500, {"error": str(e)})
             if p == "/api/card":
