@@ -2,6 +2,7 @@
 # tpanel title=URV Cards
 # tpanel pidpat=[u]rv.py serve
 # tpanel log=$HOME/storage/shared/tuxpanel/urv.log
+# tpanel url=http://127.0.0.1:7840
 # tpanel actions=start:Старт,stop:Стоп,restart:Рестарт,ui:Открыть UI,status:Статус,log:Лог
 # URV Cards в Termux: urv | urv stop | urv restart | urv status
 DIR="$HOME/urv-char-kit/tools/termux"
@@ -11,16 +12,11 @@ mkdir -p "$(dirname "$LOG")"
 
 running() { pgrep -f '[u]rv.py serve' >/dev/null 2>&1; }
 
-# Termux:API на этом телефоне нет, поэтому termux-open-url часто молча не открывает
-# браузер. Пробуем ещё и через Shizuku (uid shell), где системный am работает.
+# Браузер открывает само приложение Tux Panel (кнопка «Открыть UI»).
+# Терминал не зависит ни от Shizuku, ни от Termux:API.
 open_ui() {
   url="http://127.0.0.1:7840"
   ( termux-open-url "$url" >/dev/null 2>&1 & ) 2>/dev/null
-  if command -v rish >/dev/null 2>&1; then
-    ( RISH_APPLICATION_ID=com.termux timeout 10 rish -c \
-      "/system/bin/am start --user 0 -a android.intent.action.VIEW -d $url" \
-      >/dev/null 2>&1 & ) 2>/dev/null
-  fi
 }
 
 case "${1:-start}" in
