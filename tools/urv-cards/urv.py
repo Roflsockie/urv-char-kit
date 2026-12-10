@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """URV Cards - карточки персонажей (urv-char v2). Windows + Termux, без зависимостей."""
-import json, os, re, sys, html, socket, threading, subprocess, webbrowser, time
+import json, os, re, sys, html, socket, threading, subprocess, webbrowser, time, base64, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
 
@@ -1258,6 +1258,9 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .resultScroll{max-height:60vh;overflow:auto;padding-right:4px}
 #log{max-height:none;overflow:visible;font-family:monospace,monospace}
 @media (max-width:560px){.openBtns{margin-left:0;width:100%}}
+.setRow{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
+.state{color:var(--muted);font-size:15px;word-break:break-word}
+.settings .actions{margin-left:0}
 </style></head><body><div class="wrap">
 <div class="kicker">urv-char v2 · каталог и правка</div>
 <h1>Каталог <span>карточек</span></h1>
@@ -1308,9 +1311,52 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 <div class="tabs" id="tabs">
   <button class="tab" type="button" data-tab="input">Входные <span class="tabCount" id="cntInput">0</span></button>
   <button class="tab" type="button" data-tab="output">Готовые <span class="tabCount" id="cntOutput">0</span></button>
+  <button class="tab" type="button" data-tab="settings">Настройки</button>
 </div>
 <div class="grid" id="grid"></div>
 <div class="empty" id="empty" hidden>Ничего не найдено. Попробуй другое слово.</div>
+
+<div class="panel" id="settingsPanel" hidden>
+  <h2>Настройки</h2>
+  <div class="settings">
+    <div class="setRow">
+      <label for="keyDeepL">DeepL ключ</label>
+      <input id="keyDeepL" type="password" autocomplete="off" placeholder="вставьте новый ключ">
+      <div class="state" id="stateDeepL"></div>
+      <button id="checkDeepL" class="ghost" type="button">Проверить</button>
+    </div>
+    <div class="setRow">
+      <label for="keyInferway">Inferway ключ</label>
+      <input id="keyInferway" type="password" autocomplete="off" placeholder="вставьте новый ключ">
+      <div class="state" id="stateInferway"></div>
+      <button id="checkInferway" class="ghost" type="button">Проверить</button>
+    </div>
+    <div class="setRow">
+      <label for="keyCloudflare">Cloudflare ключ</label>
+      <input id="keyCloudflare" type="password" autocomplete="off" placeholder="вставьте новый ключ">
+      <div class="state" id="stateCloudflare"></div>
+      <button id="checkCloudflare" class="ghost" type="button">Проверить</button>
+    </div>
+    <div class="setRow">
+      <label for="openaiBase">OpenAI-совместимый адрес</label>
+      <input id="openaiBase" type="text" autocomplete="off" placeholder="https://api.example.com/v1">
+    </div>
+    <div class="setRow">
+      <label for="keysFolder">Папка с ключами</label>
+      <input id="keysFolder" type="text" autocomplete="off">
+      <p class="note">Папка должна оставаться вне репозитория.</p>
+    </div>
+    <div class="setRow">
+      <label for="targetLang">Язык перевода</label>
+      <input id="targetLang" type="text" autocomplete="off" value="Русский">
+    </div>
+    <p class="note" id="encryptionNote"></p>
+    <div class="actions">
+      <button id="bSaveSettings" class="primary" type="button">Сохранить</button>
+    </div>
+    <p class="note" id="settingsStatus"></p>
+  </div>
+</div>
 </div>
 <script>
 var items = [], selected = null;
@@ -1331,6 +1377,16 @@ var bOpenInputCat = document.getElementById('bOpenInputCat');
 var bOpenOutputCat = document.getElementById('bOpenOutputCat');
 var bOpenInputRes = document.getElementById('bOpenInputRes');
 var bOpenOutputRes = document.getElementById('bOpenOutputRes');
+var settingsPanel = document.getElementById('settingsPanel');
+var keyDeepL = document.getElementById('keyDeepL');
+var keyInferway = document.getElementById('keyInferway');
+var keyCloudflare = document.getElementById('keyCloudflare');
+var openaiBase = document.getElementById('openaiBase');
+var keysFolder = document.getElementById('keysFolder');
+var targetLang = document.getElementById('targetLang');
+var encryptionNote = document.getElementById('encryptionNote');
+var settingsStatus = document.getElementById('settingsStatus');
+var bSaveSettings = document.getElementById('bSaveSettings');
 var result = document.getElementById('result'), resTitle = document.getElementById('resTitle');
 var changes = document.getElementById('changes'), log = document.getElementById('log');
 var outPath = document.getElementById('outPath'), checkLine = document.getElementById('checkLine');
@@ -1462,7 +1518,13 @@ function applyTab(){
     el.classList.toggle('active', el.getAttribute('data-tab') === activeTab);
   });
   try { localStorage.setItem('urv_tab', activeTab); } catch(e){}
-  render();
+  var isSettings = activeTab === 'settings';
+  if(settingsPanel) settingsPanel.hidden = !isSettings;
+  if(grid) grid.style.display = isSettings ? 'none' : '';
+  if(count) count.style.display = isSettings ? 'none' : '';
+  if(empty) empty.hidden = true;
+  if(!isSettings) render();
+  if(isSettings) loadSettings();
 }
 
 function goHome(){
@@ -1551,13 +1613,409 @@ function loadCatalog(){
     .finally(function(){ catalogPromise = null; });
   return catalogPromise;
 }
+
+function capProvider(p){
+  if(p === 'deepl') return 'DeepL';
+  if(p === 'inferway') return 'Inferway';
+  if(p === 'cloudflare') return 'Cloudflare';
+  return p;
+}
+
+function loadSettings(){
+  if(!settingsPanel) return;
+  fetch('/api/settings')
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d.error) throw new Error(d.error);
+      if(keysFolder) keysFolder.value = d.keys_folder || '';
+      if(openaiBase) openaiBase.value = d.openai_base_url || '';
+      if(targetLang) targetLang.value = d.target_language || 'Русский';
+      if(encryptionNote) encryptionNote.textContent = d.encryption_note || ('Шифрование: ' + (d.encryption || ''));
+      var prov = d.providers || {};
+      ['deepl','inferway','cloudflare'].forEach(function(pid){
+        var info = prov[pid] || {};
+        var state = info.state || 'не задан';
+        var masked = info.masked || '';
+        var el = document.getElementById('state' + capProvider(pid));
+        if(el) el.textContent = masked ? (state + ': ' + masked) : state;
+      });
+      if(settingsStatus) settingsStatus.textContent = '';
+    })
+    .catch(function(e){ if(settingsStatus) settingsStatus.textContent = 'не смог прочитать настройки: ' + (e && e.message ? e.message : e); });
+}
+
+function saveSettings(){
+  if(!bSaveSettings) return;
+  var payload = {
+    keys_folder: keysFolder ? keysFolder.value.trim() : '',
+    target_language: targetLang ? (targetLang.value.trim() || 'Русский') : 'Русский',
+    openai_base_url: openaiBase ? openaiBase.value.trim() : '',
+    keys: {
+      deepl: keyDeepL ? keyDeepL.value : '',
+      inferway: keyInferway ? keyInferway.value : '',
+      cloudflare: keyCloudflare ? keyCloudflare.value : ''
+    }
+  };
+  if(settingsStatus) settingsStatus.textContent = 'Сохраняю…';
+  fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d.error) throw new Error(d.error);
+      if(keyDeepL) keyDeepL.value = '';
+      if(keyInferway) keyInferway.value = '';
+      if(keyCloudflare) keyCloudflare.value = '';
+      loadSettings();
+      if(settingsStatus) settingsStatus.textContent = 'сохранено';
+    })
+    .catch(function(e){ if(settingsStatus) settingsStatus.textContent = 'ошибка: ' + (e && e.message ? e.message : e); });
+}
+
+function checkProvider(provider){
+  var cap = capProvider(provider);
+  var btn = document.getElementById('check' + cap);
+  var stateEl = document.getElementById('state' + cap);
+  var base = stateEl ? stateEl.textContent : '';
+  if(btn) btn.disabled = true;
+  if(btn) btn.textContent = '…';
+  fetch('/api/settings/check', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({provider: provider})})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      var msg = (d && d.message) ? d.message : (d && d.ok ? 'работает' : 'ошибка');
+      if(stateEl) stateEl.textContent = base + ' · проверка: ' + msg;
+    })
+    .catch(function(e){ if(stateEl) stateEl.textContent = base + ' · ошибка: ' + (e && e.message ? e.message : e); })
+    .finally(function(){ if(btn){ btn.disabled = false; btn.textContent = 'Проверить'; } });
+}
+
+if(bSaveSettings) bSaveSettings.addEventListener('click', saveSettings);
+['deepl','inferway','cloudflare'].forEach(function(pid){
+  var cap = capProvider(pid);
+  var btn = document.getElementById('check' + cap);
+  if(btn) btn.addEventListener('click', function(){ checkProvider(pid); });
+});
+
 Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(el){
-  el.addEventListener('click', function(){ activeTab = el.getAttribute('data-tab'); applyTab(); loadCatalog(); });
+  el.addEventListener('click', function(){
+    activeTab = el.getAttribute('data-tab');
+    applyTab();
+    if(activeTab === 'settings') loadSettings(); else loadCatalog();
+  });
 });
 if(bRefresh) bRefresh.addEventListener('click', loadCatalog);
-loadCatalog();
+applyTab();
+if(activeTab === 'settings') loadSettings(); else loadCatalog();
 </script></body></html>
 """
+
+PROVIDERS = [("deepl", "DeepL"), ("inferway", "Inferway"), ("cloudflare", "Cloudflare")]
+
+
+def mask_key(value):
+    if not value:
+        return ""
+    value = str(value)
+    if len(value) <= 4:
+        return "•" * len(value)
+    return ("•" * (len(value) - 4)) + value[-4:]
+
+
+def _normalize_key_value(value):
+    if value is None:
+        return None
+    text = str(value)
+    lines = text.splitlines()
+    if not lines:
+        return None
+    first = lines[0].strip()
+    if not first:
+        return None
+    if len(first) >= 2 and first[0] == first[-1] and first[0] in ("'", '"'):
+        first = first[1:-1].strip()
+    return first or None
+
+
+def app_data_dir():
+    if sys.platform.startswith("win"):
+        base = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        return os.path.join(base, "URV Cards")
+    return os.path.join(os.path.expanduser("~"), ".local", "share", "urv-cards")
+
+
+SETTINGS_PATH = os.path.join(app_data_dir(), "settings.json")
+
+
+def _read_settings_raw():
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _write_settings_raw(data):
+    os.makedirs(app_data_dir(), exist_ok=True)
+    with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def _dpapi_available():
+    return sys.platform.startswith("win")
+
+
+def _dpapi_protect(data):
+    if not _dpapi_available():
+        return None
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+    buf = ctypes.create_string_buffer(data)
+    blob_in = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+    blob_out = DATA_BLOB()
+    CRYPTPROTECT_UI_FORBIDDEN = 0x01
+    if not ctypes.windll.crypt32.CryptProtectData(
+            ctypes.byref(blob_in), None, None, None, None,
+            CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(blob_out)):
+        raise ctypes.WinError()
+    out = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+    return out
+
+
+def _dpapi_unprotect(data):
+    if not _dpapi_available():
+        return None
+    import ctypes
+    import ctypes.wintypes as wt
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+    buf = ctypes.create_string_buffer(data)
+    blob_in = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_byte)))
+    blob_out = DATA_BLOB()
+    CRYPTPROTECT_UI_FORBIDDEN = 0x01
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(blob_in), None, None, None, None,
+            CRYPTPROTECT_UI_FORBIDDEN, ctypes.byref(blob_out)):
+        raise ctypes.WinError()
+    out = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+    ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+    return out
+
+
+def resolve_keys_folder():
+    saved = str(_read_settings_raw().get("keys_folder") or "").strip()
+    if saved and os.path.isdir(saved):
+        return os.path.abspath(saved)
+    cur = os.path.abspath(HERE)
+    seen = set()
+    for _ in range(12):
+        if cur in seen:
+            break
+        seen.add(cur)
+        cand = os.path.join(cur, "keys")
+        if os.path.isdir(cand):
+            return os.path.abspath(cand)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return os.path.abspath(os.path.join(project_dir(), "keys"))
+
+
+def read_key_file(folder, provider):
+    if not folder or not os.path.isdir(folder):
+        return None
+    wanted = provider.lower() + ".txt"
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        if name.lower() != wanted:
+            continue
+        path = os.path.join(folder, name)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                first = f.readline()
+        except OSError:
+            return None
+        return _normalize_key_value(first)
+    return None
+
+
+def _save_saved_key(provider, key):
+    settings = _read_settings_raw()
+    saved = settings.setdefault("saved_keys", {})
+    if not isinstance(saved, dict):
+        saved = {}
+        settings["saved_keys"] = saved
+    if _dpapi_available():
+        protected = _dpapi_protect(key.encode("utf-8"))
+        saved[provider] = {"value": base64.b64encode(protected).decode("ascii"), "encrypted": True}
+    else:
+        saved[provider] = {"value": key, "encrypted": False}
+        settings["encryption_note"] = "На этой системе ключи хранятся без шифрования."
+    _write_settings_raw(settings)
+
+
+def _get_saved_key(provider):
+    entry = _read_settings_raw().get("saved_keys", {})
+    if not isinstance(entry, dict):
+        return None
+    item = entry.get(provider)
+    if not isinstance(item, dict):
+        return None
+    value = item.get("value")
+    if not value:
+        return None
+    if item.get("encrypted"):
+        try:
+            raw = _dpapi_unprotect(base64.b64decode(value))
+            return _normalize_key_value(raw.decode("utf-8"))
+        except Exception:
+            return None
+    return _normalize_key_value(value)
+
+
+def effective_key(provider):
+    folder = resolve_keys_folder()
+    file_key = read_key_file(folder, provider)
+    if file_key:
+        return file_key, "file"
+    saved_key = _get_saved_key(provider)
+    if saved_key:
+        return saved_key, "saved"
+    return None, "none"
+
+
+def provider_state(provider):
+    folder = resolve_keys_folder()
+    file_key = read_key_file(folder, provider)
+    saved_key = _get_saved_key(provider)
+    if file_key:
+        state = "ключ найден"
+        if saved_key:
+            state += " (файл имеет приоритет)"
+    elif saved_key:
+        state = "сохранён в программе"
+    else:
+        state = "не задан"
+    return {
+        "state": state,
+        "masked": mask_key(file_key or saved_key or ""),
+        "source": "file" if file_key else ("saved" if saved_key else "none"),
+        "file_wins": bool(file_key and saved_key),
+    }
+
+
+def settings_payload():
+    settings = _read_settings_raw()
+    folder = resolve_keys_folder()
+    if sys.platform.startswith("win"):
+        encryption = "Windows DPAPI (CryptProtectData)"
+        note = ""
+    else:
+        encryption = "без шифрования"
+        note = "На этой системе ключи хранятся без шифрования."
+    payload = {
+        "keys_folder": folder,
+        "target_language": str(settings.get("target_language") or "Русский").strip() or "Русский",
+        "openai_base_url": str(settings.get("openai_base_url") or "").strip(),
+        "encryption": encryption,
+        "encryption_note": note,
+        "providers": {},
+    }
+    for pid, _label in PROVIDERS:
+        payload["providers"][pid] = provider_state(pid)
+    return payload
+
+
+def save_settings_request(req):
+    settings = _read_settings_raw()
+    if isinstance(req.get("keys_folder"), str):
+        settings["keys_folder"] = req.get("keys_folder").strip()
+    if isinstance(req.get("target_language"), str):
+        value = req.get("target_language").strip()
+        settings["target_language"] = value or "Русский"
+    if isinstance(req.get("openai_base_url"), str):
+        settings["openai_base_url"] = req.get("openai_base_url").strip()
+    _write_settings_raw(settings)
+    keys = req.get("keys")
+    if isinstance(keys, dict):
+        for pid, _label in PROVIDERS:
+            raw = keys.get(pid)
+            if isinstance(raw, str):
+                normalized = _normalize_key_value(raw)
+                if normalized:
+                    _save_saved_key(pid, normalized)
+    return settings_payload()
+
+
+def _sanitize_error(text):
+    result = str(text)
+    folder = resolve_keys_folder()
+    for pid, _label in PROVIDERS:
+        for key in (read_key_file(folder, pid), _get_saved_key(pid)):
+            if key and key in result:
+                result = result.replace(key, mask_key(key))
+    return result
+
+
+def check_provider(provider):
+    if provider not in [p[0] for p in PROVIDERS]:
+        return {"ok": False, "message": "неизвестный провайдер"}
+    key, source = effective_key(provider)
+    if not key:
+        return {"ok": False, "message": "не задан"}
+    try:
+        if provider == "deepl":
+            base = "https://api-free.deepl.com" if str(key).endswith(":fx") else "https://api.deepl.com"
+            url = base + "/v2/usage"
+            request = urllib.request.Request(url, headers={"Authorization": "DeepL-Auth-Key " + key})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                response.read()
+            return {"ok": True, "message": "работает"}
+        if provider == "inferway":
+            settings = _read_settings_raw()
+            base = str(settings.get("openai_base_url") or "").strip().rstrip("/")
+            if not base:
+                base = str(load_config().get("inferway_base") or "").strip().rstrip("/")
+            if not base:
+                return {"ok": False, "message": "укажите OpenAI-совместимый адрес"}
+            url = base + "/models"
+            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                response.read()
+            return {"ok": True, "message": "работает"}
+        if provider == "cloudflare":
+            url = "https://api.cloudflare.com/client/v4/user/tokens/verify"
+            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                response.read()
+            return {"ok": True, "message": "работает"}
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+        except Exception:
+            body = ""
+        if key in body:
+            body = body.replace(key, mask_key(key))
+        message = "HTTP %d" % e.code
+        if body.strip():
+            message += ": " + body.strip()[:240]
+        return {"ok": False, "message": _sanitize_error(message)}
+    except Exception as e:
+        return {"ok": False, "message": _sanitize_error(str(e))}
 
 def make_handler():
     class H(BaseHTTPRequestHandler):
@@ -1605,6 +2063,11 @@ def make_handler():
                     return self._send(200, data, image_mime(abs_path))
                 except Exception as e:
                     return self._json(404, {"error": str(e)})
+            if p == "/api/settings":
+                try:
+                    return self._json(200, settings_payload())
+                except Exception as e:
+                    return self._json(500, {"error": _sanitize_error(str(e))})
             if p == "/api/open":
                 dir_key = (q.get("dir", [""])[0] or "").strip().lower()
                 if dir_key == "input":
@@ -1633,6 +2096,19 @@ def make_handler():
             p = urlparse(self.path).path
             n = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(n)
+            if p == "/api/settings":
+                try:
+                    req = json.loads(raw.decode("utf-8")) if raw else {}
+                    return self._json(200, save_settings_request(req if isinstance(req, dict) else {}))
+                except Exception as e:
+                    return self._json(500, {"error": _sanitize_error(str(e))})
+            if p == "/api/settings/check":
+                try:
+                    req = json.loads(raw.decode("utf-8")) if raw else {}
+                    provider = str((req or {}).get("provider") or "").strip()
+                    return self._json(200, check_provider(provider))
+                except Exception as e:
+                    return self._json(500, {"error": _sanitize_error(str(e))})
             if p == "/api/run":
                 try:
                     req = json.loads(raw.decode("utf-8"))
