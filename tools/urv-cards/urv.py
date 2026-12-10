@@ -994,12 +994,20 @@ def build_catalog_for(root, kind="input"):
         tags = [str(t).strip() for t in (d.get("tags") or []) if str(t).strip()] if isinstance(d.get("tags"), list) else []
         greetings = 0
         if isinstance(d.get("firstMessage"), list):
-            greetings = len(d.get("firstMessage"))
+            greetings += len(d.get("firstMessage"))
         elif d.get("firstMessage"):
-            greetings = 1
-        if isinstance(d.get("alternate_greetings"), list):
-            greetings += len(d.get("alternate_greetings"))
-        elif d.get("first_mes"):
+            greetings += 1
+        foreign_first = (d.get("first_mes") or d.get("first_message")
+                        or d.get("char_greeting"))
+        if foreign_first and not d.get("firstMessage"):
+            if isinstance(foreign_first, list):
+                greetings += len(foreign_first)
+            else:
+                greetings += 1
+        alternates = d.get("alternate_greetings")
+        if isinstance(alternates, list):
+            greetings += len(alternates)
+        elif alternates and not d.get("firstMessage"):
             greetings = max(greetings, 1)
         mark = None if is_urv else "чужой формат"
         if kind == "input":
@@ -1209,7 +1217,8 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .resultBottom{margin-top:12px;margin-bottom:0}
 .openBtns{display:flex;flex-wrap:wrap;gap:10px;margin-left:auto}
 .logWrap{position:relative}
-#log{max-height:320px;overflow:auto;font-family:monospace,monospace}
+.resultScroll{max-height:60vh;overflow:auto;padding-right:4px}
+#log{max-height:none;overflow:visible;font-family:monospace,monospace}
 @media (max-width:560px){.openBtns{margin-left:0;width:100%}}
 </style></head><body><div class="wrap">
 <div class="kicker">urv-char v2 · каталог и правка</div>
@@ -1239,21 +1248,21 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
   <div class="result" id="result">
     <div class="resultTop">
       <button id="bHomeTop" class="ghost" type="button">На главную</button>
+      <button id="bCopyLog" class="ghost" type="button">Копировать лог</button>
       <div class="openBtns">
         <button id="bOpenInputRes" class="ghost" type="button">Открыть input</button>
         <button id="bOpenOutputRes" class="ghost" type="button">Открыть output</button>
       </div>
     </div>
-    <h2 id="resTitle">Результат</h2>
-    <table class="changes" id="changes"></table>
-    <div class="logWrap">
-      <button id="bCopyLog" class="ghost" type="button">Копировать лог</button>
+    <div class="resultScroll" id="resultScroll">
+      <h2 id="resTitle">Результат</h2>
+      <table class="changes" id="changes"></table>
       <pre id="log">готов</pre>
-    </div>
-    <p class="note" id="outPath"></p>
-    <p class="note" id="checkLine"></p>
-    <div class="resultBottom">
-      <button id="bHomeBottom" class="ghost" type="button">На главную</button>
+      <p class="note" id="outPath"></p>
+      <p class="note" id="checkLine"></p>
+      <div class="resultBottom">
+        <button id="bHomeBottom" class="ghost" type="button">На главную</button>
+      </div>
     </div>
   </div>
 </div>
@@ -1344,6 +1353,7 @@ function select(file){
 function row(cell, cls){ return '<td class="' + cls + '">' + esc(cell) + '</td>'; }
 
 function show(data){
+  lastResult = data;
   result.classList.add('on');
   resTitle.textContent = {remind:'Напоминание', convert:'Конвертация', check:'Проверка'}[data.action] || 'Результат';
   if(data.diff && data.diff.length){
@@ -1409,6 +1419,7 @@ function act(action){
 }
 
 function showPreview(d){
+  lastResult = d;
   result.classList.add('on');
   resTitle.textContent = 'Предпросмотр: напоминание';
   var removedHtml = '';
@@ -1489,8 +1500,22 @@ function selectLog(){
   } catch(e){}
 }
 
+var lastResult = null;
+
+function reportText(){
+  if(lastResult && Array.isArray(lastResult.diff) && lastResult.diff.length){
+    return lastResult.diff.map(function(c){
+      var f = String(c.field == null ? '' : c.field).replace(/[\t\n]/g, ' ');
+      var b = String(c.before == null ? '' : c.before).replace(/[\t\n]/g, ' ');
+      var a = String(c.after == null ? '' : c.after).replace(/[\t\n]/g, ' ');
+      return f + '\t' + b + '\t' + a;
+    }).join('\n');
+  }
+  return (log.textContent || '');
+}
+
 function copyLog(){
-  var text = log.textContent || '';
+  var text = reportText();
   if(navigator.clipboard && navigator.clipboard.writeText){
     navigator.clipboard.writeText(text).then(function(){
       var old = bCopyLog.textContent;
