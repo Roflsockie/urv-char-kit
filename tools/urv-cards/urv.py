@@ -1205,6 +1205,12 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .tab.active .tabCount{background:rgba(0,0,0,.18);color:#0a1018}
 .labels{display:flex;flex-wrap:wrap;gap:6px;margin:0 14px 8px;font-size:14px;color:var(--muted)}
 .label{background:#0f141d;border:1px solid #252e3e;border-radius:999px;padding:2px 8px;white-space:nowrap}
+.resultTop,.resultBottom{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:12px}
+.resultBottom{margin-top:12px;margin-bottom:0}
+.openBtns{display:flex;flex-wrap:wrap;gap:10px;margin-left:auto}
+.logWrap{position:relative}
+#log{max-height:320px;overflow:auto;font-family:monospace,monospace}
+@media (max-width:560px){.openBtns{margin-left:0;width:100%}}
 </style></head><body><div class="wrap">
 <div class="kicker">urv-char v2 · каталог и правка</div>
 <h1>Каталог <span>карточек</span></h1>
@@ -1213,6 +1219,8 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 <div class="toolbar">
   <input id="q" type="search" placeholder="Поиск по имени, тегам и описанию…" aria-label="Поиск по имени, тегам и описанию">
   <button id="bRefresh" class="ghost" type="button">Обновить</button>
+  <button id="bOpenInputCat" class="ghost" type="button">Открыть input</button>
+  <button id="bOpenOutputCat" class="ghost" type="button">Открыть output</button>
   <div class="count" id="count"></div>
 </div>
 
@@ -1229,11 +1237,24 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
   </div>
   <p class="desc" id="selDesc"></p>
   <div class="result" id="result">
+    <div class="resultTop">
+      <button id="bHomeTop" class="ghost" type="button">На главную</button>
+      <div class="openBtns">
+        <button id="bOpenInputRes" class="ghost" type="button">Открыть input</button>
+        <button id="bOpenOutputRes" class="ghost" type="button">Открыть output</button>
+      </div>
+    </div>
     <h2 id="resTitle">Результат</h2>
     <table class="changes" id="changes"></table>
-    <pre id="log">готов</pre>
+    <div class="logWrap">
+      <button id="bCopyLog" class="ghost" type="button">Копировать лог</button>
+      <pre id="log">готов</pre>
+    </div>
     <p class="note" id="outPath"></p>
     <p class="note" id="checkLine"></p>
+    <div class="resultBottom">
+      <button id="bHomeBottom" class="ghost" type="button">На главную</button>
+    </div>
   </div>
 </div>
 
@@ -1255,6 +1276,13 @@ var bRemind = document.getElementById('bRemind'), bConvert = document.getElement
 var bCheck = document.getElementById('bCheck');
 var bSave = document.getElementById('bSave');
 var bRefresh = document.getElementById('bRefresh');
+var bHomeTop = document.getElementById('bHomeTop');
+var bHomeBottom = document.getElementById('bHomeBottom');
+var bCopyLog = document.getElementById('bCopyLog');
+var bOpenInputCat = document.getElementById('bOpenInputCat');
+var bOpenOutputCat = document.getElementById('bOpenOutputCat');
+var bOpenInputRes = document.getElementById('bOpenInputRes');
+var bOpenOutputRes = document.getElementById('bOpenOutputRes');
 var result = document.getElementById('result'), resTitle = document.getElementById('resTitle');
 var changes = document.getElementById('changes'), log = document.getElementById('log');
 var outPath = document.getElementById('outPath'), checkLine = document.getElementById('checkLine');
@@ -1437,6 +1465,52 @@ function applyTab(){
   render();
 }
 
+function goHome(){
+  result.classList.remove('on');
+  try { window.scrollTo(0, 0); } catch(e){}
+}
+
+function openFolder(dir){
+  fetch('/api/open?dir=' + encodeURIComponent(dir))
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      alert(d.message || (d.ok ? 'открыто' : 'ошибка'));
+    })
+    .catch(function(e){ alert(String(e && e.message ? e.message : e)); });
+}
+
+function selectLog(){
+  try {
+    var range = document.createRange();
+    range.selectNodeContents(log);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } catch(e){}
+}
+
+function copyLog(){
+  var text = log.textContent || '';
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){
+      var old = bCopyLog.textContent;
+      bCopyLog.textContent = 'скопировано';
+      setTimeout(function(){ bCopyLog.textContent = old; }, 1500);
+    }).catch(function(){ selectLog(); });
+  } else {
+    selectLog();
+  }
+}
+
+if(bHomeTop) bHomeTop.addEventListener('click', goHome);
+if(bHomeBottom) bHomeBottom.addEventListener('click', goHome);
+if(bCopyLog) bCopyLog.addEventListener('click', copyLog);
+function bindOpen(btn, dir){ if(btn) btn.addEventListener('click', function(){ openFolder(dir); }); }
+bindOpen(bOpenInputCat, 'input');
+bindOpen(bOpenOutputCat, 'output');
+bindOpen(bOpenInputRes, 'input');
+bindOpen(bOpenOutputRes, 'output');
+
 function loadCatalog(){
   count.textContent = 'обновляю…';
   fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'})
@@ -1507,6 +1581,28 @@ def make_handler():
                     return self._send(200, data, image_mime(abs_path))
                 except Exception as e:
                     return self._json(404, {"error": str(e)})
+            if p == "/api/open":
+                dir_key = (q.get("dir", [""])[0] or "").strip().lower()
+                if dir_key == "input":
+                    path = INPUT_DIR
+                elif dir_key == "output":
+                    path = OUT_DIR
+                else:
+                    return self._json(400, {"ok": False, "message": "неизвестная папка"})
+                if not os.path.isdir(path):
+                    return self._json(404, {"ok": False, "message": "папка ещё не создана: " + path})
+                if os.environ.get("TERMUX_VERSION") or os.path.isdir("/data/data/com.termux"):
+                    return self._json(200, {"ok": False, "message": "на Termux/Android папку открыть нельзя"})
+                try:
+                    if sys.platform.startswith("win"):
+                        os.startfile(path)
+                    elif sys.platform == "darwin":
+                        subprocess.Popen(["open", path])
+                    else:
+                        subprocess.Popen(["xdg-open", path])
+                    return self._json(200, {"ok": True, "message": "открыто"})
+                except Exception as e:
+                    return self._json(500, {"ok": False, "message": str(e)})
             self._send(404, "нет страницы")
 
         def do_POST(self):
