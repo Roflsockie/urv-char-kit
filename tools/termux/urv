@@ -2,7 +2,7 @@
 # tpanel title=URV Cards
 # tpanel pidpat=[u]rv.py serve
 # tpanel log=$HOME/storage/shared/tuxpanel/urv.log
-# tpanel actions=start:Старт,stop:Стоп,restart:Рестарт,status:Статус,log:Лог
+# tpanel actions=start:Старт,stop:Стоп,restart:Рестарт,ui:Открыть UI,status:Статус,log:Лог
 # URV Cards в Termux: urv | urv stop | urv restart | urv status
 DIR="$HOME/urv-char-kit/tools/termux"
 PIDF="$HOME/.urv.pid"
@@ -10,6 +10,18 @@ LOG="$HOME/storage/shared/tuxpanel/urv.log"
 mkdir -p "$(dirname "$LOG")"
 
 running() { pgrep -f '[u]rv.py serve' >/dev/null 2>&1; }
+
+# Termux:API на этом телефоне нет, поэтому termux-open-url часто молча не открывает
+# браузер. Пробуем ещё и через Shizuku (uid shell), где системный am работает.
+open_ui() {
+  url="http://127.0.0.1:7840"
+  ( termux-open-url "$url" >/dev/null 2>&1 & ) 2>/dev/null
+  if command -v rish >/dev/null 2>&1; then
+    ( RISH_APPLICATION_ID=com.termux timeout 10 rish -c \
+      "/system/bin/am start --user 0 -a android.intent.action.VIEW -d $url" \
+      >/dev/null 2>&1 & ) 2>/dev/null
+  fi
+}
 
 case "${1:-start}" in
   start)
@@ -21,6 +33,7 @@ case "${1:-start}" in
     setsid nohup python3 urv.py serve >> "$LOG" 2>&1 &
     echo $! > "$PIDF"
     sleep 1
+    open_ui
     echo "URV Cards: http://127.0.0.1:7840"
     ;;
   stop)
@@ -36,6 +49,10 @@ case "${1:-start}" in
     "$0" stop >/dev/null 2>&1
     sleep 1
     "$0" start
+    ;;
+  ui)
+    open_ui
+    echo "Запрос на открытие UI отправлен: http://127.0.0.1:7840"
     ;;
   status)
     if running; then echo "RUNNING pid=$(cat "$PIDF" 2>/dev/null) http://127.0.0.1:7840"; else echo "STOPPED"; fi
