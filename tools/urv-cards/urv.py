@@ -1315,6 +1315,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 <script>
 var items = [], selected = null;
 var itemsByTab = {input: [], output: []};
+var catalogPromise = null;
 var activeTab = (function(){ try { return localStorage.getItem('urv_tab') || 'input'; } catch(e){ return 'input'; } })();
 var q = document.getElementById('q'), grid = document.getElementById('grid');
 var count = document.getElementById('count'), empty = document.getElementById('empty');
@@ -1435,6 +1436,7 @@ function runSelected(){
     .then(function(d){
       if(d.error) throw new Error(d.error);
       show(d);
+      loadCatalog();
     })
     .catch(function(e){
       resTitle.textContent = 'Ошибка';
@@ -1524,23 +1526,33 @@ bindOpen(bOpenInputRes, 'input');
 bindOpen(bOpenOutputRes, 'output');
 
 function loadCatalog(){
-  count.textContent = 'обновляю…';
-  fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'})
+  if(catalogPromise){ return catalogPromise; }
+  catalogPromise = fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'})
     .then(function(r){ return r.json(); })
     .then(function(d){
       itemsByTab.input = (d.input && d.input.items) ? d.input.items.map(function(i){ i.tab = 'input'; return i; }) : [];
       itemsByTab.output = (d.output && d.output.items) ? d.output.items.map(function(i){ i.tab = 'output'; return i; }) : [];
       var ci = document.getElementById('cntInput'); if(ci) ci.textContent = itemsByTab.input.length;
       var co = document.getElementById('cntOutput'); if(co) co.textContent = itemsByTab.output.length;
+      if(selected){
+        var list = itemsByTab[selected.tab] || [];
+        var found = null;
+        for(var i = 0; i < list.length; i++){ if(list[i].file === selected.file){ found = list[i]; break; } }
+        if(found) selected = found;
+      }
       applyTab();
       if((itemsByTab[activeTab] || []).length && !selected) select(itemsByTab[activeTab][0].file);
+      return d;
     })
     .catch(function(e){
       count.textContent = 'не смог прочитать каталог: ' + e;
-    });
+      throw e;
+    })
+    .finally(function(){ catalogPromise = null; });
+  return catalogPromise;
 }
 Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(el){
-  el.addEventListener('click', function(){ activeTab = el.getAttribute('data-tab'); applyTab(); });
+  el.addEventListener('click', function(){ activeTab = el.getAttribute('data-tab'); applyTab(); loadCatalog(); });
 });
 if(bRefresh) bRefresh.addEventListener('click', loadCatalog);
 loadCatalog();
