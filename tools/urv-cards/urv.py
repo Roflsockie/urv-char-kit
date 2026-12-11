@@ -526,7 +526,7 @@ def run_cli(action, target, out=None):
             if action == "convert":
                 card, rep = map_to_urv(card)
             elif action == "translate":
-                card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский")
+                card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский", method=str(_read_settings_raw().get("translation_method") or "auto").strip().lower() or "auto")
                 if rep.get("ok") is False:
                     reps.append("%s: ошибка перевода: %s" % (os.path.basename(p), rep.get("ошибка") or "сбой"))
                     continue
@@ -1140,7 +1140,7 @@ def run_batch(rel, actions, preview=False, dir_key=None):
             log.append({"конвертация": rep})
             has_write = True
         elif action == "translate":
-            card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский")
+            card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский", method=str(_read_settings_raw().get("translation_method") or "auto").strip().lower() or "auto")
             log.append({"перевод": rep})
             if rep.get("ok") is False:
                 write_allowed = False
@@ -1271,7 +1271,7 @@ button:focus-visible{outline:2px solid var(--accent2);outline-offset:2px}
 .changes td.before{color:#f0b3b3}
 .changes td.after{color:var(--ok)}
 pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:14px;margin:0;
- overflow:auto;max-height:320px;color:#c8e6ff;font-size:16px;white-space:pre-wrap;word-break:break-word}
+ overflow:visible;max-height:none;color:#c8e6ff;font-size:16px;white-space:pre-wrap;word-break:break-word}
 .note{color:var(--muted);font-size:16px}
 .empty{color:var(--muted);padding:26px 0}
 @media (max-width:560px){.wrap{padding:24px 16px 70px}h1{font-size:27px}.grid{grid-template-columns:1fr 1fr;gap:12px}.actions{margin-left:0;width:100%}}
@@ -1286,7 +1286,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .resultBottom{margin-top:12px;margin-bottom:0}
 .openBtns{display:flex;flex-wrap:wrap;gap:10px;margin-left:auto}
 .logWrap{position:relative}
-.resultScroll{max-height:60vh;overflow:auto;padding-right:4px}
+.resultScroll{max-height:none;overflow:visible;padding-right:0}
 #log{max-height:none;overflow:visible;font-family:monospace,monospace}
 @media (max-width:560px){.openBtns{margin-left:0;width:100%}}
 .setRow{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
@@ -1380,6 +1380,14 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
       <div class="state" id="stateInferwayModel"></div>
     </div>
     <div class="setRow">
+      <label for="translatorMethod">Способ перевода</label>
+      <select id="translatorMethod">
+        <option value="auto">Авто (DeepL, затем Inferway)</option>
+        <option value="deepl">Только DeepL</option>
+        <option value="inferway">Только Inferway</option>
+      </select>
+    </div>
+    <div class="setRow">
       <label for="keysFolder">Папка с ключами</label>
       <input id="keysFolder" type="text" autocomplete="off">
       <p class="note">Папка должна оставаться вне репозитория.</p>
@@ -1423,6 +1431,7 @@ var keyInferway = document.getElementById('keyInferway');
 var keyCloudflare = document.getElementById('keyCloudflare');
 var openaiBase = document.getElementById('openaiBase');
 var inferwayModel = document.getElementById('inferwayModel');
+var translatorMethod = document.getElementById('translatorMethod');
 var stateInferwayModel = document.getElementById('stateInferwayModel');
 var keysFolder = document.getElementById('keysFolder');
 var targetLang = document.getElementById('targetLang');
@@ -1691,9 +1700,11 @@ function loadSettings(){
       if(keysFolder) keysFolder.value = d.keys_folder || '';
       if(openaiBase) openaiBase.value = d.openai_base_url || '';
       if(inferwayModel) inferwayModel.value = d.inferway_model || '';
+      if(translatorMethod) translatorMethod.value = d.translation_method || 'auto';
+      var methodLabel = (d.translation_method === 'deepl') ? 'Только DeepL' : (d.translation_method === 'inferway' ? 'Только Inferway' : 'Авто');
       if(stateInferwayModel) stateInferwayModel.textContent = d.inferway_model_effective
-        ? ('модель: ' + d.inferway_model_effective + ' (' + (d.inferway_model_source || 'none') + ')')
-        : 'модель не задана (укажите в настройках или config.json)';
+        ? ('модель: ' + d.inferway_model_effective + ' (' + (d.inferway_model_source || 'none') + '); способ: ' + methodLabel)
+        : ('модель не задана (укажите в настройках или config.json); способ: ' + methodLabel);
       if(targetLang) targetLang.value = d.target_language || 'Русский';
       if(encryptionNote) encryptionNote.textContent = d.encryption_note || ('Шифрование: ' + (d.encryption || ''));
       var prov = d.providers || {};
@@ -1716,6 +1727,7 @@ function saveSettings(){
     target_language: targetLang ? (targetLang.value.trim() || 'Русский') : 'Русский',
     openai_base_url: openaiBase ? openaiBase.value.trim() : '',
     inferway_model: inferwayModel ? inferwayModel.value.trim() : '',
+    translation_method: translatorMethod ? translatorMethod.value : 'auto',
     keys: {
       deepl: keyDeepL ? keyDeepL.value : '',
       inferway: keyInferway ? keyInferway.value : '',
@@ -1996,6 +2008,7 @@ def settings_payload():
     payload = {
         "keys_folder": folder,
         "target_language": str(settings.get("target_language") or "Русский").strip() or "Русский",
+        "translation_method": str(settings.get("translation_method") or "auto").strip().lower() or "auto",
         "openai_base_url": str(settings.get("openai_base_url") or "").strip(),
         "inferway_model": str(settings.get("inferway_model") or "").strip(),
         "inferway_model_effective": resolve_inferway_model()[0],
@@ -2016,6 +2029,10 @@ def save_settings_request(req):
     if isinstance(req.get("target_language"), str):
         value = req.get("target_language").strip()
         settings["target_language"] = value or "Русский"
+    if isinstance(req.get("translation_method"), str):
+        value = req.get("translation_method").strip().lower()
+        if value in ("auto", "deepl", "inferway"):
+            settings["translation_method"] = value
     if isinstance(req.get("openai_base_url"), str):
         settings["openai_base_url"] = req.get("openai_base_url").strip()
     if isinstance(req.get("inferway_model"), str):

@@ -203,7 +203,11 @@ def _inferway_translate(text, target_language, key, base):
     return translated, len(text), model
 
 
-def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit):
+def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method="auto"):
+    method = (method or "auto").strip().lower()
+    if method not in ("auto", "deepl", "inferway"):
+        method = "auto"
+
     hard_text, hard_nums, idx = protect_hard(original, token_store, 0)
     chunks = _chunk_hard_text(hard_text, limit, separator)
     translated_chunks = []
@@ -226,37 +230,63 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
         chunk_model = None
         chunk_errors = []
 
-        if deepl_key:
-            try:
-                tr, chars, usage = _deepl_translate(rest_text, target_language, deepl_key)
-                restored, found = _restore(tr, expected_nums, token_store)
-                if restored is not None:
-                    chunk_translated = restored
-                    chunk_engine = "DeepL"
-                    chunk_chars = chars
-                    deepl_usage = usage
-                else:
-                    chunk_errors.append("DeepL: токены не совпали")
-                    fallback_fired = True
-            except Exception as e:
-                chunk_errors.append("DeepL: %s" % str(e))
-                fallback_fired = True
+        if method in ("auto", "deepl"):
+            if not deepl_key:
+                chunk_errors.append("DeepL: ключ не задан")
+            else:
+                try:
+                    tr, chars, usage = _deepl_translate(rest_text, target_language, deepl_key)
+                    restored, found = _restore(tr, expected_nums, token_store)
+                    if restored is not None:
+                        chunk_translated = restored
+                        chunk_engine = "DeepL"
+                        chunk_chars = chars
+                        deepl_usage = usage
+                    else:
+                        chunk_errors.append("DeepL: токены не совпали")
+                        if method == "auto":
+                            fallback_fired = True
+                except Exception as e:
+                    chunk_errors.append("DeepL: %s" % str(e))
+                    if method == "auto":
+                        fallback_fired = True
 
-        if chunk_translated is None and inferway_key and openai_base:
-            try:
-                tr, chars, model_used = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
-                restored, found = _restore(tr, expected_nums, token_store)
-                if restored is not None:
-                    chunk_translated = restored
-                    chunk_engine = "Inferway"
-                    chunk_chars = chars
-                    chunk_model = model_used
-                    if chunk_model:
-                        inferway_models.add(chunk_model)
+        if chunk_translated is None and method in ("auto", "inferway"):
+            if method == "inferway":
+                if not inferway_key:
+                    chunk_errors.append("Inferway: ключ не задан")
+                elif not openai_base:
+                    chunk_errors.append("Inferway: не указан OpenAI-совместимый адрес")
                 else:
-                    chunk_errors.append("Inferway: токены не совпали")
-            except Exception as e:
-                chunk_errors.append("Inferway: %s" % str(e))
+                    try:
+                        tr, chars, model_used = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
+                        restored, found = _restore(tr, expected_nums, token_store)
+                        if restored is not None:
+                            chunk_translated = restored
+                            chunk_engine = "Inferway"
+                            chunk_chars = chars
+                            chunk_model = model_used
+                            if chunk_model:
+                                inferway_models.add(chunk_model)
+                        else:
+                            chunk_errors.append("Inferway: токены не совпали")
+                    except Exception as e:
+                        chunk_errors.append("Inferway: %s" % str(e))
+            elif inferway_key and openai_base:
+                try:
+                    tr, chars, model_used = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
+                    restored, found = _restore(tr, expected_nums, token_store)
+                    if restored is not None:
+                        chunk_translated = restored
+                        chunk_engine = "Inferway"
+                        chunk_chars = chars
+                        chunk_model = model_used
+                        if chunk_model:
+                            inferway_models.add(chunk_model)
+                    else:
+                        chunk_errors.append("Inferway: токены не совпали")
+                except Exception as e:
+                    chunk_errors.append("Inferway: %s" % str(e))
 
         if chunk_translated is None:
             errors.extend(chunk_errors)
@@ -286,7 +316,7 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
     return translated, report, None
 
 
-def _translate_one_field(original, target_language, deepl_key, inferway_key, openai_base):
+def _translate_one_field(original, target_language, deepl_key, inferway_key, openai_base, method="auto"):
     attempts = [
         ("\n\n", 3000),
         ("\n", 1000),
@@ -295,7 +325,7 @@ def _translate_one_field(original, target_language, deepl_key, inferway_key, ope
     for separator, limit in attempts:
         token_store = {}
         translated, report, err = _try_translate_field(
-            original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit
+            original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method
         )
         if translated is not None:
             return translated, report, None, token_store
@@ -303,12 +333,18 @@ def _translate_one_field(original, target_language, deepl_key, inferway_key, ope
     return None, None, (last_error or "перевод не удался"), {}
 
 
-def translate_card(card, target_language=None):
+def translate_card(card, target_language=None, method=None):
     import urv
 
     settings = urv._read_settings_raw()
     if target_language is None:
         target_language = str(settings.get("target_language") or "Русский").strip() or "Русский"
+    if method is None:
+        method = str(settings.get("translation_method") or "auto").strip().lower()
+    else:
+        method = str(method).strip().lower()
+    if method not in ("auto", "deepl", "inferway"):
+        method = "auto"
 
     deepl_key, _ = urv.effective_key("deepl")
     inferway_key, _ = urv.effective_key("inferway")
@@ -347,7 +383,7 @@ def translate_card(card, target_language=None):
             return original
         fields_sent += 1
         translated, report, err, token_store = _translate_one_field(
-            original, target_language, deepl_key, inferway_key, openai_base
+            original, target_language, deepl_key, inferway_key, openai_base, method
         )
         if translated is None:
             fields_failed += 1
