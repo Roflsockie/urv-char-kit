@@ -4,6 +4,7 @@
 import json, os, re, sys, html, socket, threading, subprocess, webbrowser, time, base64, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, unquote
+import translate
 
 # pythonw.exe не имеет консоли: без этой подмены print падает.
 if sys.stdout is None:
@@ -510,6 +511,11 @@ def run_cli(action, target, out=None):
             card = read_card(p)
             if action == "convert":
                 card, rep = map_to_urv(card)
+            elif action == "translate":
+                card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский")
+                if rep.get("ok") is False:
+                    reps.append("%s: ошибка перевода: %s" % (os.path.basename(p), rep.get("ошибка") or "сбой"))
+                    continue
             elif action == "remind":
                 card, rep = set_reminder(card)
             else:
@@ -1103,7 +1109,7 @@ def run_batch(rel, actions, preview=False, dir_key=None):
     abs_path = resolve_card_path(rel, dir_key)
     card = read_card(abs_path)
     before = json.loads(json.dumps(card, ensure_ascii=False))
-    order = ["convert", "remind", "check"]
+    order = ["convert", "translate", "remind", "check"]
     run_list = []
     for a in order:
         if a in (actions or []) and a not in run_list:
@@ -1112,11 +1118,21 @@ def run_batch(rel, actions, preview=False, dir_key=None):
     check_result = None
     remind_details = {}
     has_write = False
+    write_allowed = True
     for action in run_list:
         if action == "convert":
             card, rep = map_to_urv(card)
             log.append({"конвертация": rep})
             has_write = True
+        elif action == "translate":
+            card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский")
+            log.append({"перевод": rep})
+            if rep.get("ok") is False:
+                write_allowed = False
+                if not note:
+                    note = str(rep.get("ошибка") or "перевод не выполнен")
+            else:
+                has_write = True
         elif action == "remind":
             card, rep = set_reminder(card)
             log.append({"напоминание": rep})
@@ -1144,7 +1160,7 @@ def run_batch(rel, actions, preview=False, dir_key=None):
     diff = [] if not has_write else diff_cards(before, card)
     written = None
     note = ""
-    if has_write and not preview:
+    if has_write and write_allowed and not preview:
         out_dir = OUT_DIR
         os.makedirs(out_dir, exist_ok=True)
         target = os.path.join(out_dir, os.path.basename(abs_path))
@@ -1280,6 +1296,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
     <div class="who" id="selName">Ничего не выбрано<small>Нажми на карточку ниже</small></div>
     <div class="actions">
       <label class="cbLabel"><input type="checkbox" id="cbConvert" disabled> Конвертация</label>
+      <label class="cbLabel"><input type="checkbox" id="cbTranslate" disabled> Перевод</label>
       <label class="cbLabel"><input type="checkbox" id="cbRemind" disabled> Напоминание</label>
       <label class="cbLabel"><input type="checkbox" id="cbCheck" disabled> Проверка</label>
       <button id="bRun" class="primary" disabled>Выполнить</button>
@@ -1367,6 +1384,7 @@ var q = document.getElementById('q'), grid = document.getElementById('grid');
 var count = document.getElementById('count'), empty = document.getElementById('empty');
 var selName = document.getElementById('selName'), selDesc = document.getElementById('selDesc');
 var cbConvert = document.getElementById('cbConvert'), cbRemind = document.getElementById('cbRemind');
+var cbTranslate = document.getElementById('cbTranslate');
 var cbCheck = document.getElementById('cbCheck');
 var bRun = document.getElementById('bRun');
 var bRefresh = document.getElementById('bRefresh');
@@ -1436,11 +1454,13 @@ function select(file){
   selDesc.textContent = selected.description || '';
   var isOutput = selected.tab === 'output';
   cbConvert.disabled = isOutput;
+  cbTranslate.disabled = false;
   cbRemind.disabled = isOutput;
   cbCheck.disabled = false;
   cbConvert.title = isOutput ? 'Карточка уже обработана' : '';
   cbRemind.title = isOutput ? 'Карточка уже обработана' : '';
   cbConvert.checked = false;
+  cbTranslate.checked = false;
   cbRemind.checked = false;
   cbCheck.checked = false;
   updateRunBtn();
@@ -1454,7 +1474,7 @@ function row(cell, cls){ return '<td class="' + cls + '">' + esc(cell) + '</td>'
 function show(data){
   lastResult = data;
   result.classList.add('on');
-  var names = {remind:'Напоминание', convert:'Конвертация', check:'Проверка'};
+  var names = {remind:'Напоминание', convert:'Конвертация', translate:'Перевод', check:'Проверка'};
   var acts = (data.actions && data.actions.length) ? data.actions : (data.action ? [data.action] : []);
   resTitle.textContent = acts.length ? acts.map(function(a){ return names[a] || a; }).join(' + ') : 'Результат';
   if(data.diff && data.diff.length){
@@ -1471,8 +1491,9 @@ function show(data){
   checkLine.textContent = chk.length ? 'Проверка: ' + chk.join('; ') : '';
 }
 
-function updateRunBtn(){ if(bRun) bRun.disabled = !(cbConvert.checked || cbRemind.checked || cbCheck.checked); }
+function updateRunBtn(){ if(bRun) bRun.disabled = !(cbConvert.checked || cbTranslate.checked || cbRemind.checked || cbCheck.checked); }
 if(cbConvert) cbConvert.addEventListener('change', updateRunBtn);
+if(cbTranslate) cbTranslate.addEventListener('change', updateRunBtn);
 if(cbRemind) cbRemind.addEventListener('change', updateRunBtn);
 if(cbCheck) cbCheck.addEventListener('change', updateRunBtn);
 
@@ -1480,10 +1501,11 @@ function runSelected(){
   if(!selected) return;
   var actions = [];
   if(cbConvert.checked) actions.push('convert');
+  if(cbTranslate.checked) actions.push('translate');
   if(cbRemind.checked) actions.push('remind');
   if(cbCheck.checked) actions.push('check');
   if(!actions.length) return;
-  [cbConvert, cbRemind, cbCheck, bRun].forEach(function(b){ if(b) b.disabled = true; });
+  [cbConvert, cbTranslate, cbRemind, cbCheck, bRun].forEach(function(b){ if(b) b.disabled = true; });
   resTitle.textContent = 'Работаю…';
   result.classList.add('on'); changes.innerHTML = ''; log.textContent = '…'; outPath.textContent = ''; checkLine.textContent = '';
   fetch('/api/run', {method:'POST', headers:{'Content-Type':'application/json'},
@@ -1503,6 +1525,7 @@ function runSelected(){
     .then(function(){
       var isOutput = selected && selected.tab === 'output';
       cbConvert.disabled = isOutput;
+      cbTranslate.disabled = false;
       cbRemind.disabled = isOutput;
       cbCheck.disabled = false;
       updateRunBtn();

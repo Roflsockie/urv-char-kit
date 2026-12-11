@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Translation helpers for URV Cards. No UI code."""
+
+import json
+import re
+import time
+import urllib.request
+import urllib.error
+import urllib.parse
+
+
+FENCED_RE = re.compile(r"```.*?```", re.DOTALL)
+
+_EMOJI_CLASS = (
+    "["
+    "\U0001F1E6-\U0001F1FF"
+    "\U0001F300-\U0001F5FF"
+    "\U0001F600-\U0001F64F"
+    "\U0001F680-\U0001F6FF"
+    "\U0001F700-\U0001F77F"
+    "\U0001F780-\U0001F7FF"
+    "\U0001F800-\U0001F8FF"
+    "\U0001F900-\U0001F9FF"
+    "\U0001FA00-\U0001FA6F"
+    "\U0001FA70-\U0001FAFF"
+    "\U00002600-\U000026FF"
+    "\U00002700-\U000027BF"
+    "\U0000FE00-\U0000FE0F"
+    "\U0000200D"
+    "]+"
+)
+
+REST_RE = re.compile(
+    r"\{\{[^}]*\}\}"
+    r"|\{[^}\n]*\}"
+    r"|<[^>\n]+>"
+    r"|\[[^\]\n]{1,100}\]"
+    r"|`[^`\n]*`"
+    r"|(?:https?://|mailto:)\S+"
+    r"|\([^\w()\n]{1,40}\)"
+    r"|[:;=8xX][\-~]?[)D(P3oO]"
+    r"|[)D(P3oO][\-~]?[:;=8]"
+    r"|\^[^\s]{1,4}\^"
+    r"|" + _EMOJI_CLASS +
+    r"|\*"
+    r"|«"
+    r"|»"
+    r"|_"
+    r"|\n+"
+    r"|^[ \t]+"
+    r"|[ \t]+$",
+    re.MULTILINE,
+)
+
+
+def _card_data(card):
+    if isinstance(card, dict):
+        if isinstance(card.get("data"), dict):
+            d = card["data"]
+            if isinstance(d.get("data"), dict):
+                d = d["data"]
+            return d
+        return card
+    return {}
+
+
+def _deepl_target_code(target):
+    t = (target or "").strip()
+    low = t.lower()
+    mapping = {
+        "русский": "RU", "russian": "RU", "ru": "RU",
+        "английский": "EN", "english": "EN", "en": "EN",
+    }
+    if low in mapping:
+        return mapping[low]
+    if len(t) == 2:
+        return t.upper()
+    return "RU"
+
+
+def protect_hard(text, token_store, start):
+    idx = [start]
+
+    def repl(match):
+        token_store[idx[0]] = match.group(0)
+        value = "\u27e6%d\u27e7" % idx[0]
+        idx[0] += 1
+        return value
+
+    protected = FENCED_RE.sub(repl, text)
+    nums = list(range(start, idx[0]))
+    return protected, nums, idx[0]
+
+
+def protect_rest(text, token_store, start):
+    idx = [start]
+
+    def repl(match):
+        token_store[idx[0]] = match.group(0)
+        value = "\u27e6%d\u27e7" % idx[0]
+        idx[0] += 1
+        return value
+
+    protected = REST_RE.sub(repl, text)
+    return protected, idx[0]
+
+
+def _chunk_hard_text(text, limit, separator):
+    if separator == "\n":
+        parts = text.split("\n")
+        joiner = "\n"
+    else:
+        parts = text.split("\n\n")
+        joiner = "\n\n"
+
+    chunks = []
+    current = ""
+    for part in parts:
+        if current and len(current) + len(joiner) + len(part) > limit:
+            chunks.append(current)
+            current = part
+        else:
+            current = (current + joiner + part) if current else part
+        if len(current) > limit and not current.endswith(joiner):
+            # keep oversized part alone; flush before next
+            pass
+    if current:
+        chunks.append(current)
+    return [c for c in chunks if c != ""]
+
+
+def _restore(text, expected_nums, token_store):
+    found = [int(x) for x in re.findall(r"\u27e6(\d+)\u27e7", text)]
+    if found != expected_nums:
+        return None, found
+    result = text
+    for n in expected_nums:
+        result = result.replace("\u27e6%d\u27e7" % n, token_store[n], 1)
+    return result, found
+
+
+def _deepl_translate(text, target_language, key):
+    code = _deepl_target_code(target_language)
+    base = "https://api-free.deepl.com" if str(key).endswith(":fx") else "https://api.deepl.com"
+    url = base + "/v2/translate"
+    data = urllib.parse.urlencode({"text": text, "target_lang": code, "preserve_formatting": "1"})
+    req = urllib.request.Request(
+        url,
+        data=data.encode("utf-8"),
+        headers={"Authorization": "DeepL-Auth-Key " + key, "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    translated = body["translations"][0]["text"]
+    chars = len(text)
+    usage = None
+    try:
+        ureq = urllib.request.Request(base + "/v2/usage", headers={"Authorization": "DeepL-Auth-Key " + key})
+        with urllib.request.urlopen(ureq, timeout=15) as resp:
+            ubody = json.loads(resp.read().decode("utf-8"))
+        usage = {"character_count": ubody.get("character_count"), "character_limit": ubody.get("character_limit")}
+    except Exception:
+        usage = None
+    return translated, chars, usage
+
+
+def _inferway_translate(text, target_language, key, base):
+    base = str(base or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("не указан OpenAI-совместимый адрес")
+    url = base + "/chat/completions"
+    model = None
+    try:
+        import urv
+        cfg = urv.load_config()
+        model = cfg.get("inferway_model") or cfg.get("model")
+    except Exception:
+        model = None
+    if not model:
+        model = "gpt-3.5-turbo"
+    system_content = (
+        "You are a translator. Translate into %s. "
+        "Keep every \u27e6n\u27e7 token exactly as written. "
+        "Keep line breaks and asterisks. Do not add comments."
+    ) % target_language
+    user_content = (
+        "Translate the following text into %s. "
+        "Keep every \u27e6n\u27e7 token exactly as written. "
+        "Keep line breaks and asterisks. Do not add comments.\n\n%s"
+    ) % (target_language, text)
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_content},
+        ],
+        "temperature": 0,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    translated = body["choices"][0]["message"]["content"]
+    return translated, len(text)
+
+
+def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit):
+    hard_text, hard_nums, idx = protect_hard(original, token_store, 0)
+    chunks = _chunk_hard_text(hard_text, limit, separator)
+    translated_chunks = []
+    total_chars = 0
+    total_tokens = 0
+    engines = set()
+    fallback_fired = False
+    deepl_usage = None
+    errors = []
+
+    for chunk in chunks:
+        rest_text, idx = protect_rest(chunk, token_store, idx)
+        expected_nums = [int(x) for x in re.findall(r"\u27e6(\d+)\u27e7", rest_text)]
+
+        chunk_translated = None
+        chunk_engine = None
+        chunk_chars = 0
+        chunk_errors = []
+
+        if deepl_key:
+            try:
+                tr, chars, usage = _deepl_translate(rest_text, target_language, deepl_key)
+                restored, found = _restore(tr, expected_nums, token_store)
+                if restored is not None:
+                    chunk_translated = restored
+                    chunk_engine = "DeepL"
+                    chunk_chars = chars
+                    deepl_usage = usage
+                else:
+                    chunk_errors.append("DeepL: токены не совпали")
+                    fallback_fired = True
+            except Exception as e:
+                chunk_errors.append("DeepL: %s" % str(e))
+                fallback_fired = True
+
+        if chunk_translated is None and inferway_key and openai_base:
+            try:
+                tr, chars = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
+                restored, found = _restore(tr, expected_nums, token_store)
+                if restored is not None:
+                    chunk_translated = restored
+                    chunk_engine = "Inferway"
+                    chunk_chars = chars
+                else:
+                    chunk_errors.append("Inferway: токены не совпали")
+            except Exception as e:
+                chunk_errors.append("Inferway: %s" % str(e))
+
+        if chunk_translated is None:
+            errors.extend(chunk_errors)
+            return None, None, "; ".join(errors) if errors else "перевод не удался"
+
+        translated_chunks.append(chunk_translated)
+        total_chars += chunk_chars
+        total_tokens += len(expected_nums)
+        engines.add(chunk_engine)
+        if fallback_fired:
+            pass
+
+    if separator == "\n":
+        translated = "\n".join(translated_chunks)
+    else:
+        translated = "\n\n".join(translated_chunks)
+
+    report = {
+        "chars": total_chars,
+        "tokens": total_tokens,
+        "engines": sorted(engines),
+        "fallback_fired": fallback_fired,
+        "deepl_usage": deepl_usage,
+    }
+    return translated, report, None
+
+
+def _translate_one_field(original, target_language, deepl_key, inferway_key, openai_base):
+    attempts = [
+        ("\n\n", 3000),
+        ("\n", 1000),
+    ]
+    last_error = None
+    for separator, limit in attempts:
+        token_store = {}
+        translated, report, err = _try_translate_field(
+            original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit
+        )
+        if translated is not None:
+            return translated, report, None, token_store
+        last_error = err
+    return None, None, (last_error or "перевод не удался"), {}
+
+
+def translate_card(card, target_language=None):
+    import urv
+
+    settings = urv._read_settings_raw()
+    if target_language is None:
+        target_language = str(settings.get("target_language") or "Русский").strip() or "Русский"
+
+    deepl_key, _ = urv.effective_key("deepl")
+    inferway_key, _ = urv.effective_key("inferway")
+    openai_base = str(settings.get("openai_base_url") or "").strip()
+    if not openai_base:
+        try:
+            openai_base = str(urv.load_config().get("inferway_base") or "").strip()
+        except Exception:
+            openai_base = ""
+
+    data = _card_data(card)
+    if not isinstance(data, dict):
+        raise ValueError("в карточке нет данных")
+
+    original_snapshot = json.loads(json.dumps(card, ensure_ascii=False))
+
+    fields_sent = 0
+    fields_translated = 0
+    fields_skipped = 0
+    fields_failed = 0
+    failed_field = None
+    error_message = None
+    total_chars = 0
+    total_tokens = 0
+    engines = set()
+    fallback_fired = False
+    deepl_usage = None
+
+    def handle_value(path, original):
+        nonlocal fields_sent, fields_translated, fields_skipped, fields_failed
+        nonlocal failed_field, error_message, total_chars, total_tokens
+        nonlocal fallback_fired, deepl_usage
+        if not isinstance(original, str) or not original.strip():
+            fields_skipped += 1
+            return original
+        fields_sent += 1
+        translated, report, err, token_store = _translate_one_field(
+            original, target_language, deepl_key, inferway_key, openai_base
+        )
+        if translated is None:
+            fields_failed += 1
+            if failed_field is None:
+                failed_field = path
+            if error_message is None:
+                error_message = err
+            return original
+        fields_translated += 1
+        total_chars += report.get("chars", 0)
+        total_tokens += report.get("tokens", 0)
+        engines.update(report.get("engines", []))
+        if report.get("fallback_fired"):
+            fallback_fired = True
+        if report.get("deepl_usage"):
+            deepl_usage = report.get("deepl_usage")
+        return translated
+
+    # Target fields.
+    if isinstance(data.get("systemPrompt"), str):
+        data["systemPrompt"] = handle_value("systemPrompt", data.get("systemPrompt"))
+    if isinstance(data.get("description"), str):
+        data["description"] = handle_value("description", data.get("description"))
+    if isinstance(data.get("systemNoteDesc"), str):
+        data["systemNoteDesc"] = handle_value("systemNoteDesc", data.get("systemNoteDesc"))
+    if isinstance(data.get("preInstructionCustom"), str):
+        data["preInstructionCustom"] = handle_value("preInstructionCustom", data.get("preInstructionCustom"))
+
+    fm = data.get("firstMessage")
+    if isinstance(fm, str):
+        data["firstMessage"] = handle_value("firstMessage", fm)
+    elif isinstance(fm, list):
+        new_list = []
+        for i, item in enumerate(fm):
+            if isinstance(item, str):
+                new_list.append(handle_value("firstMessage[%d]" % i, item))
+            else:
+                fields_skipped += 1
+                new_list.append(item)
+        data["firstMessage"] = new_list
+
+    lb = data.get("lorebook")
+    if isinstance(lb, dict):
+        for key, entry in list(lb.items()):
+            if isinstance(entry, dict) and isinstance(entry.get("content"), str):
+                entry["content"] = handle_value("lorebook.%s.content" % key, entry.get("content"))
+    elif isinstance(lb, list):
+        for i, entry in enumerate(lb):
+            if isinstance(entry, dict) and isinstance(entry.get("content"), str):
+                entry["content"] = handle_value("lorebook[%d].content" % i, entry.get("content"))
+
+    prof = data.get("profile")
+    if isinstance(prof, dict):
+        for pk in ("appearance", "personality", "background", "scenario", "systemNote"):
+            if isinstance(prof.get(pk), str):
+                prof[pk] = handle_value("profile.%s" % pk, prof.get(pk))
+
+    if fields_sent > 0 and fields_translated == 0 and not error_message:
+        error_message = "ни одно поле не переведено"
+    ok = (fields_failed == 0)
+    if fields_sent > 0 and fields_translated == 0:
+        ok = False
+    if fields_failed > 0:
+        ok = False
+
+    engine_summary = ", ".join(sorted(engines)) if engines else "нет"
+    if fallback_fired:
+        engine_summary += " (fallback)"
+
+    report = {
+        "движок": engine_summary,
+        "fallback": fallback_fired,
+        "целевой язык": target_language,
+        "отправлено полей": fields_sent,
+        "переведено полей": fields_translated,
+        "пропущено полей": fields_skipped,
+        "ошибок полей": fields_failed,
+        "символов отправлено": total_chars,
+        "токенов защищено": total_tokens,
+        "токены": "все на месте" if (fields_failed == 0 and fields_sent > 0) else ("нет полей" if fields_sent == 0 else "сбой"),
+        "ok": ok,
+    }
+    if failed_field is not None:
+        report["поле с ошибкой"] = failed_field
+    if deepl_usage is not None:
+        report["DeepL usage"] = deepl_usage
+    if error_message:
+        report["ошибка"] = error_message
+
+    if not ok:
+        # Revert in-memory changes so no half-translated card is written.
+        card = original_snapshot
+
+    return card, report
