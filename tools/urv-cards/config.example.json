@@ -1,0 +1,4 @@
+{
+  "inferway_model": "inferway/qwen3.8-27b-uncensored",
+  "target_language": "Русский"
+}

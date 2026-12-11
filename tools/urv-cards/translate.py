@@ -170,15 +170,10 @@ def _inferway_translate(text, target_language, key, base):
     if not base:
         raise ValueError("не указан OpenAI-совместимый адрес")
     url = base + "/chat/completions"
-    model = None
-    try:
-        import urv
-        cfg = urv.load_config()
-        model = cfg.get("inferway_model") or cfg.get("model")
-    except Exception:
-        model = None
+    import urv
+    model, source = urv.resolve_inferway_model()
     if not model:
-        model = "gpt-3.5-turbo"
+        raise ValueError("не указана модель Inferway: заполните inferway_model в config.json или в настройках")
     system_content = (
         "You are a translator. Translate into %s. "
         "Keep every \u27e6n\u27e7 token exactly as written. "
@@ -205,7 +200,7 @@ def _inferway_translate(text, target_language, key, base):
     with urllib.request.urlopen(req, timeout=60) as resp:
         body = json.loads(resp.read().decode("utf-8"))
     translated = body["choices"][0]["message"]["content"]
-    return translated, len(text)
+    return translated, len(text), model
 
 
 def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit):
@@ -217,6 +212,8 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
     engines = set()
     fallback_fired = False
     deepl_usage = None
+    inferway_model_used = None
+    inferway_models = set()
     errors = []
 
     for chunk in chunks:
@@ -226,6 +223,7 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
         chunk_translated = None
         chunk_engine = None
         chunk_chars = 0
+        chunk_model = None
         chunk_errors = []
 
         if deepl_key:
@@ -246,12 +244,15 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
 
         if chunk_translated is None and inferway_key and openai_base:
             try:
-                tr, chars = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
+                tr, chars, model_used = _inferway_translate(rest_text, target_language, inferway_key, openai_base)
                 restored, found = _restore(tr, expected_nums, token_store)
                 if restored is not None:
                     chunk_translated = restored
                     chunk_engine = "Inferway"
                     chunk_chars = chars
+                    chunk_model = model_used
+                    if chunk_model:
+                        inferway_models.add(chunk_model)
                 else:
                     chunk_errors.append("Inferway: токены не совпали")
             except Exception as e:
@@ -280,6 +281,8 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
         "fallback_fired": fallback_fired,
         "deepl_usage": deepl_usage,
     }
+    if inferway_models:
+        report["модель Inferway"] = ", ".join(sorted(inferway_models))
     return translated, report, None
 
 
@@ -333,11 +336,12 @@ def translate_card(card, target_language=None):
     engines = set()
     fallback_fired = False
     deepl_usage = None
+    inferway_model_used = None
 
     def handle_value(path, original):
         nonlocal fields_sent, fields_translated, fields_skipped, fields_failed
         nonlocal failed_field, error_message, total_chars, total_tokens
-        nonlocal fallback_fired, deepl_usage
+        nonlocal fallback_fired, deepl_usage, inferway_model_used
         if not isinstance(original, str) or not original.strip():
             fields_skipped += 1
             return original
@@ -360,6 +364,8 @@ def translate_card(card, target_language=None):
             fallback_fired = True
         if report.get("deepl_usage"):
             deepl_usage = report.get("deepl_usage")
+        if report.get("модель Inferway"):
+            inferway_model_used = report.get("модель Inferway")
         return translated
 
     # Target fields.
@@ -430,6 +436,8 @@ def translate_card(card, target_language=None):
         report["поле с ошибкой"] = failed_field
     if deepl_usage is not None:
         report["DeepL usage"] = deepl_usage
+    if inferway_model_used is not None:
+        report["модель Inferway"] = inferway_model_used
     if error_message:
         report["ошибка"] = error_message
 

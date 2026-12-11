@@ -40,6 +40,20 @@ def load_config():
                 pass
     return {}
 
+def resolve_inferway_model():
+    """Модель Inferway: сначала config.json, затем сохранённые настройки."""
+    cfg = load_config()
+    for key in ("inferway_model", "model"):
+        value = cfg.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip(), "config file"
+    settings = _read_settings_raw()
+    value = settings.get("inferway_model")
+    if isinstance(value, str) and value.strip():
+        return value.strip(), "settings"
+    return "", "none"
+
+
 CONFIG = load_config()
 PORT = int(os.environ.get("URV_PORT") or CONFIG.get("port", 7840))
 
@@ -1119,6 +1133,7 @@ def run_batch(rel, actions, preview=False, dir_key=None):
     remind_details = {}
     has_write = False
     write_allowed = True
+    note = ""
     for action in run_list:
         if action == "convert":
             card, rep = map_to_urv(card)
@@ -1359,6 +1374,11 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
       <input id="openaiBase" type="text" autocomplete="off" placeholder="https://api.example.com/v1">
     </div>
     <div class="setRow">
+      <label for="inferwayModel">Inferway модель</label>
+      <input id="inferwayModel" type="text" autocomplete="off" placeholder="inferway/qwen3.8-27b-uncensored">
+      <div class="state" id="stateInferwayModel"></div>
+    </div>
+    <div class="setRow">
       <label for="keysFolder">Папка с ключами</label>
       <input id="keysFolder" type="text" autocomplete="off">
       <p class="note">Папка должна оставаться вне репозитория.</p>
@@ -1400,6 +1420,8 @@ var keyDeepL = document.getElementById('keyDeepL');
 var keyInferway = document.getElementById('keyInferway');
 var keyCloudflare = document.getElementById('keyCloudflare');
 var openaiBase = document.getElementById('openaiBase');
+var inferwayModel = document.getElementById('inferwayModel');
+var stateInferwayModel = document.getElementById('stateInferwayModel');
 var keysFolder = document.getElementById('keysFolder');
 var targetLang = document.getElementById('targetLang');
 var encryptionNote = document.getElementById('encryptionNote');
@@ -1652,6 +1674,10 @@ function loadSettings(){
       if(d.error) throw new Error(d.error);
       if(keysFolder) keysFolder.value = d.keys_folder || '';
       if(openaiBase) openaiBase.value = d.openai_base_url || '';
+      if(inferwayModel) inferwayModel.value = d.inferway_model || '';
+      if(stateInferwayModel) stateInferwayModel.textContent = d.inferway_model_effective
+        ? ('модель: ' + d.inferway_model_effective + ' (' + (d.inferway_model_source || 'none') + ')')
+        : 'модель не задана (укажите в настройках или config.json)';
       if(targetLang) targetLang.value = d.target_language || 'Русский';
       if(encryptionNote) encryptionNote.textContent = d.encryption_note || ('Шифрование: ' + (d.encryption || ''));
       var prov = d.providers || {};
@@ -1673,6 +1699,7 @@ function saveSettings(){
     keys_folder: keysFolder ? keysFolder.value.trim() : '',
     target_language: targetLang ? (targetLang.value.trim() || 'Русский') : 'Русский',
     openai_base_url: openaiBase ? openaiBase.value.trim() : '',
+    inferway_model: inferwayModel ? inferwayModel.value.trim() : '',
     keys: {
       deepl: keyDeepL ? keyDeepL.value : '',
       inferway: keyInferway ? keyInferway.value : '',
@@ -1954,6 +1981,9 @@ def settings_payload():
         "keys_folder": folder,
         "target_language": str(settings.get("target_language") or "Русский").strip() or "Русский",
         "openai_base_url": str(settings.get("openai_base_url") or "").strip(),
+        "inferway_model": str(settings.get("inferway_model") or "").strip(),
+        "inferway_model_effective": resolve_inferway_model()[0],
+        "inferway_model_source": resolve_inferway_model()[1],
         "encryption": encryption,
         "encryption_note": note,
         "providers": {},
@@ -1972,6 +2002,8 @@ def save_settings_request(req):
         settings["target_language"] = value or "Русский"
     if isinstance(req.get("openai_base_url"), str):
         settings["openai_base_url"] = req.get("openai_base_url").strip()
+    if isinstance(req.get("inferway_model"), str):
+        settings["inferway_model"] = req.get("inferway_model").strip()
     _write_settings_raw(settings)
     keys = req.get("keys")
     if isinstance(keys, dict):

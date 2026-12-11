@@ -41,3 +41,5 @@ python3 urv.py convert  <файл|папка> --out output
 python3 urv.py translate <файл|папка> --out output
 python3 urv.py check    <файл|папка>
 ```
+
+Скопируйте `config.example.json` в `config.json` и при необходимости измените значения.
