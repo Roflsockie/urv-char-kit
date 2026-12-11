@@ -1316,6 +1316,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
       <label class="cbLabel"><input type="checkbox" id="cbCheck" disabled> Проверка</label>
       <button id="bRun" class="primary" disabled>Выполнить</button>
     </div>
+    <p class="note" id="cbReason"></p>
   </div>
   <p class="desc" id="selDesc"></p>
   <div class="result" id="result">
@@ -1403,6 +1404,7 @@ var activeTab = (function(){ try { return localStorage.getItem('urv_tab') || 'in
 var q = document.getElementById('q'), grid = document.getElementById('grid');
 var count = document.getElementById('count'), empty = document.getElementById('empty');
 var selName = document.getElementById('selName'), selDesc = document.getElementById('selDesc');
+var cbReason = document.getElementById('cbReason');
 var cbConvert = document.getElementById('cbConvert'), cbRemind = document.getElementById('cbRemind');
 var cbTranslate = document.getElementById('cbTranslate');
 var cbCheck = document.getElementById('cbCheck');
@@ -1481,6 +1483,7 @@ function select(file){
   cbCheck.disabled = false;
   cbConvert.title = isOutput ? 'Карточка уже обработана' : '';
   cbRemind.title = isOutput ? 'Карточка уже обработана' : '';
+  if(cbReason) cbReason.textContent = isOutput ? 'Карточка уже в Готовые — Конвертация и Напоминание недоступны.' : '';
   cbConvert.checked = false;
   cbTranslate.checked = false;
   cbRemind.checked = false;
@@ -1550,6 +1553,7 @@ function runSelected(){
       cbTranslate.disabled = false;
       cbRemind.disabled = isOutput;
       cbCheck.disabled = false;
+      if(cbReason) cbReason.textContent = isOutput ? 'Карточка уже в Готовые — Конвертация и Напоминание недоступны.' : '';
       updateRunBtn();
     });
 }
@@ -1645,7 +1649,19 @@ function loadCatalog(){
         var list = itemsByTab[selected.tab] || [];
         var found = null;
         for(var i = 0; i < list.length; i++){ if(list[i].file === selected.file){ found = list[i]; break; } }
-        if(found) selected = found;
+        if(found){
+          selected = found;
+        } else {
+          selected = null;
+          if(selName) selName.innerHTML = 'Ничего не выбрано<small>Нажми на карточку ниже</small>';
+          if(selDesc) selDesc.textContent = '';
+          if(cbReason) cbReason.textContent = '';
+          cbConvert.disabled = true;
+          cbTranslate.disabled = true;
+          cbRemind.disabled = true;
+          cbCheck.disabled = true;
+          if(bRun) bRun.disabled = true;
+        }
       }
       applyTab();
       if((itemsByTab[activeTab] || []).length && !selected) select(itemsByTab[activeTab][0].file);
