@@ -203,12 +203,89 @@ def _inferway_translate(text, target_language, key, base):
     return translated, len(text), model
 
 
-def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method="auto"):
+STAGE_RE = re.compile(r"\*([^*\n]+?)\*")
+
+
+def _stage_word_count(content):
+    trimmed = content.strip().strip(".,!?;:…—-\"'«»()[]")
+    return len(trimmed.split())
+
+
+def _is_short_stage(content):
+    return 1 <= _stage_word_count(content) <= 5
+
+
+def _short_stage_segments(text):
+    return [m.group(1) for m in STAGE_RE.finditer(text) if _is_short_stage(m.group(1))]
+
+
+def _inferway_stage_directions(segments, target_language, key, base):
+    import urv
+
+    base = str(base or "").strip().rstrip("/")
+    if not base:
+        raise ValueError("не указан OpenAI-совместимый адрес")
+    model, source = urv.resolve_inferway_model()
+    if not model:
+        raise ValueError("не указана модель Inferway: заполните inferway_model в config.json или в настройках")
+    system_content = (
+        "You are a translator of short roleplay stage directions. "
+        "Translate the numbered lines into %s. "
+        "They are short stage directions that appear inside asterisks. "
+        "Keep each translation short, idiomatic, and matching the style of the surrounding text. "
+        "Return only a numbered list with one line per item, without asterisks and without commentary."
+    ) % target_language
+    user_lines = [
+        "Translate these %d stage directions into %s." % (len(segments), target_language),
+        "Return exactly %d lines, numbered 1 to %d, one per item. Do not add explanations." % (len(segments), len(segments)),
+    ]
+    for i, seg in enumerate(segments, 1):
+        user_lines.append("%d. %s" % (i, seg.strip()))
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": "\n".join(user_lines)},
+        ],
+        "temperature": 0,
+    }
+    req = urllib.request.Request(
+        base + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    text = body["choices"][0]["message"]["content"]
+    lines = text.splitlines()
+    if any(line.strip() == "" for line in lines):
+        raise ValueError("пустая строка в ответе")
+    if len(lines) != len(segments):
+        raise ValueError("неверное число строк: %d вместо %d" % (len(lines), len(segments)))
+    cleaned = []
+    for line in lines:
+        s = line.strip()
+        if "*" in s:
+            raise ValueError("в ответе есть звёздочки")
+        m = re.match(r"^\s*\d+[.)]\s*(.*)$", s)
+        if not m:
+            raise ValueError("строка без номера")
+        value = m.group(1).strip()
+        if not value:
+            raise ValueError("пустая ремарка")
+        cleaned.append(value)
+    return cleaned
+
+def _try_translate_field(original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method="auto", extra_tokens=None):
     method = (method or "auto").strip().lower()
     if method not in ("auto", "deepl", "inferway"):
         method = "auto"
 
-    hard_text, hard_nums, idx = protect_hard(original, token_store, 0)
+    if extra_tokens:
+        token_store.update(dict(extra_tokens))
+    start_idx = (max(extra_tokens) + 1) if extra_tokens else 0
+
+    hard_text, hard_nums, idx = protect_hard(original, token_store, start_idx)
     chunks = _chunk_hard_text(hard_text, limit, separator)
     translated_chunks = []
     total_chars = 0
@@ -317,6 +394,39 @@ def _try_translate_field(original, target_language, token_store, deepl_key, infe
 
 
 def _translate_one_field(original, target_language, deepl_key, inferway_key, openai_base, method="auto"):
+    stage_segments = _short_stage_segments(original) if method == "auto" else []
+    stage_pairs = []
+    stage_token_map = {}
+    stage_failed_note = None
+    working_original = original
+
+    if method == "auto" and stage_segments:
+        if not (inferway_key and openai_base):
+            stage_failed_note = "Inferway недоступен"
+        else:
+            try:
+                translated_segments = _inferway_stage_directions(stage_segments, target_language, inferway_key, openai_base)
+                if len(translated_segments) != len(stage_segments):
+                    raise ValueError("неверное число строк")
+                counter = {"i": 0}
+
+                def repl(match):
+                    content = match.group(1)
+                    if _is_short_stage(content):
+                        idx = counter["i"]
+                        counter["i"] += 1
+                        stage_token_map[idx] = "*" + translated_segments[idx] + "*"
+                        return "⟦%d⟧" % idx
+                    return match.group(0)
+
+                working_original = STAGE_RE.sub(repl, original)
+                stage_pairs = [("*%s*" % a, "*%s*" % b) for a, b in zip(stage_segments, translated_segments)]
+            except Exception as e:
+                stage_failed_note = str(e)
+                working_original = original
+                stage_token_map = {}
+                stage_pairs = []
+
     attempts = [
         ("\n\n", 3000),
         ("\n", 1000),
@@ -325,12 +435,17 @@ def _translate_one_field(original, target_language, deepl_key, inferway_key, ope
     for separator, limit in attempts:
         token_store = {}
         translated, report, err = _try_translate_field(
-            original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method
+            working_original, target_language, token_store, deepl_key, inferway_key, openai_base, separator, limit, method, stage_token_map
         )
         if translated is not None:
+            if stage_pairs:
+                report["этапные ремарки"] = ["%s → %s" % (a, b) for a, b in stage_pairs]
+            elif stage_segments and stage_failed_note:
+                report["этапные ремарки"] = ["fallback DeepL: %s" % stage_failed_note]
             return translated, report, None, token_store
         last_error = err
     return None, None, (last_error or "перевод не удался"), {}
+
 
 
 def translate_card(card, target_language=None, method=None):
@@ -374,13 +489,19 @@ def translate_card(card, target_language=None, method=None):
     deepl_usage = None
     inferway_model_used = None
 
+    stage_report_lines = []
+    stage_check_skipped = False
+
     def handle_value(path, original):
         nonlocal fields_sent, fields_translated, fields_skipped, fields_failed
         nonlocal failed_field, error_message, total_chars, total_tokens
         nonlocal fallback_fired, deepl_usage, inferway_model_used
+        nonlocal stage_report_lines, stage_check_skipped
         if not isinstance(original, str) or not original.strip():
             fields_skipped += 1
             return original
+        if method == "deepl" and _short_stage_segments(original):
+            stage_check_skipped = True
         fields_sent += 1
         translated, report, err, token_store = _translate_one_field(
             original, target_language, deepl_key, inferway_key, openai_base, method
@@ -402,6 +523,11 @@ def translate_card(card, target_language=None, method=None):
             deepl_usage = report.get("deepl_usage")
         if report.get("модель Inferway"):
             inferway_model_used = report.get("модель Inferway")
+        stage_lines = report.get("этапные ремарки")
+        if isinstance(stage_lines, list):
+            stage_report_lines.extend(stage_lines)
+        elif isinstance(stage_lines, str):
+            stage_report_lines.append(stage_lines)
         return translated
 
     # Target fields.
@@ -468,6 +594,10 @@ def translate_card(card, target_language=None, method=None):
         "токены": "все на месте" if (fields_failed == 0 and fields_sent > 0) else ("нет полей" if fields_sent == 0 else "сбой"),
         "ok": ok,
     }
+    if method == "deepl" and stage_check_skipped:
+        report["этапные ремарки"] = "пропущено: способ Только DeepL"
+    elif stage_report_lines:
+        report["этапные ремарки"] = stage_report_lines
     if failed_field is not None:
         report["поле с ошибкой"] = failed_field
     if deepl_usage is not None:
