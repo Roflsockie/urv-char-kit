@@ -1,0 +1,8 @@
+{
+  "cards_dir": "cards",
+  "template_card": "",
+  "avatars_file": "",
+  "lorebook_min": 3,
+  "lorebook_max": 5,
+  "greetings": 5
+}

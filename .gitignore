@@ -3,3 +3,4 @@ config.json
 *.bin
 urv.log
 __pycache__/
+tools/check_config.json
