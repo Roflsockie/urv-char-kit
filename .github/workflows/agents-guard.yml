@@ -1,0 +1,39 @@
+name: AGENTS guard
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  guard:
+    if: ${{ !contains(github.event.head_commit.message, 'сторож:') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Сравнить AGENTS.md с эталоном
+        run: |
+          if cmp -s AGENTS.md .github/agents-baseline/AGENTS.md; then
+            echo "AGENTS.md без изменений." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Внимание: AGENTS.md изменён" >> "$GITHUB_STEP_SUMMARY"
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "Правила менять нельзя. Свои ошибки агент пишет в LESSONS.md, коротко: ошибка, как правильно." >> "$GITHUB_STEP_SUMMARY"
+            echo "Все остальные файлы сохранены, вернул только AGENTS.md." >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Вернуть эталон
+        if: env.changed == '1'
+        run: |
+          cp .github/agents-baseline/AGENTS.md AGENTS.md
+          git config user.name "agents-guard"
+          git config user.email "actions@users.noreply.github.com"
+          git add AGENTS.md
+          git commit -m "сторож: правка AGENTS.md запрещена, вернул эталон"
+          git push
