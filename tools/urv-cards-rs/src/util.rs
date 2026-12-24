@@ -223,3 +223,9 @@ pub fn fnv1a_hex(text: &str) -> String {
     }
     format!("{:016x}", hash)
 }
+
+pub fn ensure_cards_dirs(cards: &Path) {
+    let _ = fs::create_dir_all(sources_dir(cards));
+    let _ = fs::create_dir_all(forks_dir(cards));
+    let _ = fs::create_dir_all(cache_dir(cards));
+}

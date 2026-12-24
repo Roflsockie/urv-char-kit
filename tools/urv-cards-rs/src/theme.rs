@@ -255,39 +255,27 @@ pub fn paint_logo(ui: &egui::Ui, pos: egui::Pos2, size: f32, accent: Color32) ->
     egui::Rect::from_min_size(egui::pos2(pos.x, pos.y), egui::vec2(x - pos.x, g1.size().y.max(g2.size().y)))
 }
 
-/// Static blurred accent glow over the dark base #0c0a0e.
+/// Static soft accent glow over the dark base #0c0a0e (top-left only).
 pub fn paint_background(painter: &egui::Painter, rect: egui::Rect, accent: Color32) {
     painter.rect_filled(rect, 0.0, bg());
-    // Soft radial accent spot (top-left) and a faint one bottom-right, static.
-    for (center, radius, alpha) in [
-        (
-            egui::pos2(rect.left() + rect.width() * 0.22, rect.top() + rect.height() * 0.12),
-            rect.width().max(rect.height()) * 0.8,
-            0.075f32,
-        ),
-        (
-            egui::pos2(rect.right() - rect.width() * 0.08, rect.bottom() - rect.height() * 0.05),
-            rect.width().max(rect.height()) * 0.5,
-            0.035f32,
-        ),
-    ] {
-        let mut mesh = egui::Mesh::default();
-        let center_color = Color32::from_rgba_premultiplied(
-            (accent.r() as f32 * alpha) as u8,
-            (accent.g() as f32 * alpha) as u8,
-            (accent.b() as f32 * alpha) as u8,
-            (255.0 * alpha) as u8,
-        );
-        let edge = Color32::TRANSPARENT;
-        let segs = 56usize;
-        mesh.colored_vertex(center, center_color);
-        for i in 0..=segs {
-            let a = std::f32::consts::TAU * i as f32 / segs as f32;
-            mesh.colored_vertex(center + egui::vec2(a.cos(), a.sin()) * radius, edge);
-        }
-        for i in 0..segs {
-            mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
-        }
-        painter.add(mesh);
+    let center = egui::pos2(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.10);
+    let radius = rect.width().max(rect.height()) * 0.55;
+    let alpha = 0.07f32;
+    let mut mesh = egui::Mesh::default();
+    let center_color = Color32::from_rgba_premultiplied(
+        (accent.r() as f32 * alpha) as u8,
+        (accent.g() as f32 * alpha) as u8,
+        (accent.b() as f32 * alpha) as u8,
+        (255.0 * alpha) as u8,
+    );
+    let segs = 56usize;
+    mesh.colored_vertex(center, center_color);
+    for i in 0..=segs {
+        let a = std::f32::consts::TAU * i as f32 / segs as f32;
+        mesh.colored_vertex(center + egui::vec2(a.cos(), a.sin()) * radius, Color32::TRANSPARENT);
     }
+    for i in 0..segs {
+        mesh.add_triangle(0, 1 + i as u32, 2 + i as u32);
+    }
+    painter.add(mesh);
 }

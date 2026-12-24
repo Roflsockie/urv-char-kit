@@ -639,20 +639,35 @@ fn load_cover(cards: &Path, url: &str) -> Result<CoverData, String> {
     Ok(CoverData { w: w as usize, h: h as usize, rgba: rgba.into_raw() })
 }
 
+fn app_icon() -> egui::IconData {
+    let bytes = include_bytes!("../assets/app.png");
+    match image::load_from_memory(bytes) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            egui::IconData { rgba: rgba.into_raw(), width: w, height: h }
+        }
+        Err(_) => egui::IconData { rgba: vec![0; 4], width: 1, height: 1 },
+    }
+}
+
 pub fn run(cards: PathBuf) -> eframe::Result<()> {
+    crate::util::ensure_cards_dirs(&cards);
     let settings = load_settings(&cards);
     let size = settings.window_size.unwrap_or([1200.0, 780.0]);
     let size = vec2(size[0].clamp(760.0, 6000.0), size[1].clamp(480.0, 4000.0));
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_app_id("urv-cards")
+        .with_title("URV Cards")
+        .with_decorations(false)
+        .with_transparent(false)
+        .with_resizable(true)
+        .with_inner_size(size)
+        .with_min_inner_size([760.0, 480.0])
+        .with_maximized(settings.window_maximized)
+        .with_icon(app_icon());
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_app_id("urv-cards")
-            .with_title("URV Cards")
-            .with_decorations(false)
-            .with_transparent(false)
-            .with_resizable(true)
-            .with_inner_size(size)
-            .with_min_inner_size([760.0, 480.0])
-            .with_maximized(settings.window_maximized),
+        viewport,
         renderer: eframe::Renderer::Glow,
         multisampling: 0,
         depth_buffer: 0,
