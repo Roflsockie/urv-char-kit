@@ -135,7 +135,7 @@ impl App {
                     "max" => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed)),
                     _ => {
                         let _ = self.save_settings_now();
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        std::process::exit(0);
                     }
                 }
             }

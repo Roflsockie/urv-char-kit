@@ -527,6 +527,10 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested()) {
+            let _ = self.save_settings_now();
+            std::process::exit(0);
+        }
         self.now = ctx.input(|i| i.time);
         self.poll_messages(ctx);
         self.handle_hotkeys(ctx);
@@ -665,6 +669,7 @@ pub fn run(cards: PathBuf) -> eframe::Result<()> {
         .with_inner_size(size)
         .with_min_inner_size([760.0, 480.0])
         .with_maximized(settings.window_maximized)
+        .with_taskbar(true)
         .with_icon(app_icon());
     let options = eframe::NativeOptions {
         viewport,
