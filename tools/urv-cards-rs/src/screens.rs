@@ -539,9 +539,9 @@ impl App {
                 ui.painter().circle_filled(rect.center(), r, theme::with_alpha(fill, h));
                 let icol = theme::with_alpha(Color32::WHITE, h);
                 if is_fork {
-                    widgets::vector_icon(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), "zap", icol, 1.8);
-                } else {
                     widgets::icon_at(ui, rect.center(), icon::FOLDER_OPEN, 19.0, icol);
+                } else {
+                    widgets::vector_icon(ui, Rect::from_center_size(rect.center(), Vec2::splat(20.0)), "zap", icol, 1.8);
                 }
             }
 
