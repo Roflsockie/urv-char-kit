@@ -76,6 +76,9 @@ def lib_root():
 PROJECT = project_dir()
 INPUT_DIR = os.path.abspath(os.path.join(HERE, "input"))
 OUT_DIR = os.path.join(HERE, "output")
+FORKS_DIR = os.path.join(HERE, "forks")
+FORKS_LIST = os.path.join(FORKS_DIR, "forks.json")
+FORK_SOURCES_DIR = os.path.abspath(os.path.join(PROJECT, "input", "NSFW"))
 LOG_PATH = os.path.join(HERE, "urv.log")
 
 def has_json(folder):
@@ -358,7 +361,7 @@ def map_to_urv(card):
         "age": _prof("age", ""),
         "gender": _prof("gender", ""),
         "appearance": _prof("appearance", src_desc_raw),
-        "personality": _prof("personality", ""),
+        "personality": _prof("personality", src.get("personality") if isinstance(src.get("personality"), str) else ""),
         "background": _prof("background", ""),
         "scenario": _prof("scenario", ""),
         "systemNote": _prof("systemNote", ""),
@@ -513,7 +516,7 @@ def write_card(card, path):
 def iter_files(target):
     if os.path.isdir(target):
         for n in sorted(os.listdir(target)):
-            if n.lower().endswith(".json"):
+            if n.lower().endswith(".json") and n.lower() != "forks.json":
                 yield os.path.join(target, n)
     else:
         yield target
@@ -530,6 +533,15 @@ def run_cli(action, target, out=None):
                 if rep.get("ok") is False:
                     reps.append("%s: ошибка перевода: %s" % (os.path.basename(p), rep.get("ошибка") or "сбой"))
                     continue
+            elif action == "run":
+                card, conv_rep = map_to_urv(card)
+                card, rep = translate.translate_card(card, target_language=str(_read_settings_raw().get("target_language") or "Русский").strip() or "Русский", method=str(_read_settings_raw().get("translation_method") or "auto").strip().lower() or "auto")
+                if rep.get("ok") is False:
+                    reps.append("%s: ошибка перевода: %s" % (os.path.basename(p), rep.get("ошибка") or "сбой"))
+                    continue
+                rep["конвертация"] = conv_rep
+                card, remind_rep = set_reminder(card)
+                rep["напоминание"] = remind_rep
             elif action == "remind":
                 card, rep = set_reminder(card)
             else:
@@ -1089,6 +1101,213 @@ def resolve_avatar_path(rel):
             return abs_path
     raise ValueError("картинка не найдена в каталоге")
 
+def _read_forks_list():
+    try:
+        with open(FORKS_LIST, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {"forks": []}
+    if isinstance(data, dict) and isinstance(data.get("forks"), list):
+        return data
+    if isinstance(data, list):
+        return {"forks": data}
+    return {"forks": []}
+
+def _write_forks_list(data):
+    os.makedirs(FORKS_DIR, exist_ok=True)
+    tmp = FORKS_LIST + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, FORKS_LIST)
+
+def resolve_fork_path(name):
+    raw = unquote(str(name or "")).replace("\\", "/").strip()
+    if not raw or "/" in raw or raw.startswith(".") or not raw.lower().endswith(".json"):
+        raise ValueError("неверный файл форка")
+    abs_path = os.path.abspath(os.path.join(FORKS_DIR, raw))
+    if not inside_dir(abs_path, FORKS_DIR) or not os.path.isfile(abs_path):
+        raise ValueError("файл форка не найден")
+    return abs_path
+
+def resolve_source_path(name):
+    raw = unquote(str(name or "")).replace("\\", "/").strip()
+    if not raw or "/" in raw or raw.startswith(".") or not raw.lower().endswith(".json"):
+        raise ValueError("неверный файл источника")
+    abs_path = os.path.abspath(os.path.join(FORK_SOURCES_DIR, raw))
+    if not inside_dir(abs_path, FORK_SOURCES_DIR) or not os.path.isfile(abs_path):
+        raise ValueError("исходная карточка не найдена в input\\NSFW")
+    return abs_path
+
+def list_fork_sources():
+    items = []
+    if os.path.isdir(FORK_SOURCES_DIR):
+        for n in sorted(os.listdir(FORK_SOURCES_DIR)):
+            if not n.lower().endswith(".json") or n.startswith("_"):
+                continue
+            p = os.path.join(FORK_SOURCES_DIR, n)
+            if os.path.isfile(p):
+                items.append({"file": n, "name": os.path.splitext(n)[0]})
+    return {"items": items, "dir": FORK_SOURCES_DIR, "missing": not os.path.isdir(FORK_SOURCES_DIR)}
+
+def fork_output_name(source_name, title):
+    stem = os.path.splitext(os.path.basename(source_name))[0]
+    if stem.lower().endswith("_source"):
+        stem = stem[:-7]
+    stem = re.sub(r"[^0-9A-Za-zА-Яа-яЁё._-]+", "_", stem).strip("._") or "fork"
+    return stem + "_RU.json"
+
+def build_forks_catalog():
+    """Локальный каталог форков: только forks.json и файлы карточек в forks."""
+    entries = _read_forks_list().get("forks", [])
+    items = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        fname = str(entry.get("file") or "").strip()
+        if not fname:
+            continue
+        abs_path = os.path.abspath(os.path.join(FORKS_DIR, fname))
+        title = str(entry.get("title") or fname).strip()
+        source = str(entry.get("source") or "").strip()
+        source_lang = str(entry.get("source_language") or "EN").strip().upper()
+        item = {
+            "file": fname, "name": title, "title": title, "source": source,
+            "source_language": source_lang, "description": "", "tags": [],
+            "greetings": 0, "avatar": None, "labels": [], "mark": "",
+            "format": "missing", "tab": "forks", "exists": False,
+        }
+        if not inside_dir(abs_path, FORKS_DIR) or not os.path.isfile(abs_path):
+            item["labels"] = ["файл не найден"]
+            item["mark"] = "файл не найден"
+            items.append(item)
+            continue
+        try:
+            card = read_card(abs_path)
+        except Exception:
+            item["labels"] = ["битый JSON"]
+            item["mark"] = "битый JSON"
+            items.append(item)
+            continue
+        d = _card_data(card)
+        item["exists"] = True
+        item["format"] = "urv-char" if (isinstance(card, dict) and card.get("type") == "urv-char") else "foreign"
+        item["description"] = pick_description(d)
+        item["avatar"] = resolve_avatar(d.get("avatar"), os.path.dirname(abs_path))
+        fm = d.get("firstMessage")
+        if isinstance(fm, list):
+            item["greetings"] = len(fm)
+        elif fm:
+            item["greetings"] = 1
+        lang = _language_label(card)
+        rem_ok = isinstance(d, dict) and d.get("reminderMessage") == REF
+        translated = (lang == "RU")
+        labels = []
+        if source_lang == "EN":
+            labels.append("источник EN")
+        if translated:
+            labels.append("перевод RU")
+        else:
+            labels.append("язык: %s" % lang)
+        labels.append("напоминание есть" if rem_ok else "без напоминания")
+        if item["format"] == "urv-char":
+            labels.append("URV v2")
+        item["labels"] = labels
+        if source_lang == "EN" and translated and rem_ok:
+            item["mark"] = "переведено · напоминание"
+        elif translated:
+            item["mark"] = "нет напоминания"
+        else:
+            item["mark"] = "не переведено"
+        items.append(item)
+    return {"items": items, "total": len(items)}
+
+def make_fork(source_file, source_url):
+    """Сделать форк: Chub v2 из input\\NSFW -> urv, DeepL только, напоминание, проверка, запись в forks."""
+    url = str(source_url or "").strip()
+    if not re.match(r"^https?://(www\.)?chub\.ai/characters/\S+$", url):
+        raise ValueError("укажите ссылку на источник Chub: https://chub.ai/characters/...")
+    src_path = resolve_source_path(source_file)
+    card = read_card(src_path)
+    if not (isinstance(card, dict) and card.get("spec") == "chara_card_v2" and isinstance(card.get("data"), dict)):
+        raise ValueError("источник должен быть карточкой Chub chara_card_v2")
+    log_line("Форк: старт %s -> %s" % (os.path.basename(src_path), url))
+    key, _ksrc = effective_key("deepl")
+    if not key:
+        msg = "DeepL: ключ не задан. Форк остановлен, файлы не записаны."
+        log_line("Форк: ошибка: " + msg)
+        raise ValueError(msg)
+    chk = check_provider("deepl")
+    if not chk.get("ok"):
+        msg = "DeepL: ключ или сеть недоступны (%s). Форк остановлен, файлы не записаны." % (chk.get("message") or "ошибка")
+        log_line("Форк: ошибка: " + msg)
+        raise ValueError(msg)
+    card, conv_rep = map_to_urv(card)
+    card, tr_rep = translate.translate_card(card, target_language="Русский", method="deepl")
+    if tr_rep.get("ok") is False:
+        msg = "DeepL: перевод не выполнен (%s). Форк остановлен, файлы не записаны." % (tr_rep.get("ошибка") or "сбой")
+        log_line("Форк: ошибка: " + msg)
+        raise ValueError(msg)
+    if tr_rep.get("fallback"):
+        raise ValueError("для форка запрещён fallback. Форк остановлен, файлы не записаны.")
+    engine = str(tr_rep.get("движок") or "")
+    if "DeepL" not in engine or "Inferway" in engine:
+        raise ValueError("для форка разрешён только DeepL (движок: %s). Форк остановлен, файлы не записаны." % engine)
+    card, remind_rep = set_reminder(card)
+    errs = check_card(card)
+    if errs:
+        msg = "проверка не пройдена: %s. Форк остановлен, файлы не записаны." % "; ".join(errs)
+        log_line("Форк: ошибка: " + msg)
+        raise ValueError(msg)
+    data_obj = card.get("data") or {}
+    title = str(data_obj.get("name") or "").strip() or os.path.splitext(os.path.basename(src_path))[0]
+    out_name = fork_output_name(src_path, title)
+    out_path = os.path.join(FORKS_DIR, out_name)
+    existing = _read_forks_list().get("forks", [])
+    if os.path.exists(out_path) or any(isinstance(e, dict) and e.get("file") == out_name for e in existing):
+        msg = "форк %s уже есть в forks. Файл не перезаписан." % out_name
+        log_line("Форк: ошибка: " + msg)
+        raise ValueError(msg)
+    os.makedirs(FORKS_DIR, exist_ok=True)
+    write_card(card, out_path)
+    forks_data = _read_forks_list()
+    forks_data.setdefault("forks", [])
+    forks_data["forks"].append({
+        "file": out_name,
+        "title": title,
+        "source": url,
+        "source_language": "EN",
+    })
+    try:
+        _write_forks_list(forks_data)
+    except Exception:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+        raise
+    final_errs = check_card(read_card(out_path))
+    check_res = final_errs if final_errs else ["проверка пройдена"]
+    log_line("Форк: %s создан (DeepL), проверка: %s" % (out_name, "; ".join(check_res)))
+    return {
+        "ok": True,
+        "action": "fork",
+        "actions": ["fork"],
+        "file": os.path.basename(src_path),
+        "written": "forks/" + out_name,
+        "title": title,
+        "source": url,
+        "check": check_res,
+        "log": [
+            {"конвертация": conv_rep},
+            {"перевод": tr_rep},
+            {"напоминание": remind_rep},
+            {"проверка": check_res},
+        ],
+        "diff": [],
+        "note": "Форк записан в forks и добавлен в forks.json",
+    }
+
 def display_value(value):
     if value is None:
         return "—"
@@ -1292,6 +1511,10 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 .setRow{display:grid;gap:8px;padding:14px;border:1px solid var(--line);border-radius:12px;margin-bottom:10px}
 .state{color:var(--muted);font-size:15px;word-break:break-word}
 .settings .actions{margin-left:0}
+.forkLinks{display:flex;flex-wrap:wrap;gap:10px;padding:0 14px 14px}
+.srcLink{color:var(--accent);font-size:15px;text-decoration:none}
+.srcLink:hover{text-decoration:underline}
+.forkCard{cursor:pointer}
 </style></head><body><div class="wrap">
 <div class="kicker">urv-char v2 · каталог и правка</div>
 <h1>Каталог <span>карточек</span></h1>
@@ -1302,6 +1525,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
   <button id="bRefresh" class="ghost" type="button">Обновить</button>
   <button id="bOpenInputCat" class="ghost" type="button">Открыть input</button>
   <button id="bOpenOutputCat" class="ghost" type="button">Открыть output</button>
+  <button id="bOpenForksCat" class="ghost" type="button">Открыть forks</button>
   <div class="count" id="count"></div>
 </div>
 
@@ -1344,7 +1568,25 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 <div class="tabs" id="tabs">
   <button class="tab" type="button" data-tab="input">Входные <span class="tabCount" id="cntInput">0</span></button>
   <button class="tab" type="button" data-tab="output">Готовые <span class="tabCount" id="cntOutput">0</span></button>
+  <button class="tab" type="button" data-tab="forks">Форки <span class="tabCount" id="cntForks">0</span></button>
   <button class="tab" type="button" data-tab="settings">Настройки</button>
+</div>
+<div class="panel" id="forksPanel" hidden>
+  <h2>Сделать форк</h2>
+  <div class="settings">
+    <div class="setRow">
+      <label for="forkSource">Исходная карточка из input\NSFW (Chub v2)</label>
+      <select id="forkSource"></select>
+    </div>
+    <div class="setRow">
+      <label for="forkUrl">Ссылка на источник Chub</label>
+      <input id="forkUrl" type="text" autocomplete="off" placeholder="https://chub.ai/characters/...">
+    </div>
+    <div class="actions">
+      <button id="bMakeFork" class="primary" type="button">Сделать форк</button>
+    </div>
+    <p class="note">Конвертация → DeepL (без Inferway и fallback) → напоминание → проверка. Файл пишется в forks и добавляется в forks.json. При ошибке ключа или сети ничего не пишется.</p>
+  </div>
 </div>
 <div class="grid" id="grid"></div>
 <div class="empty" id="empty" hidden>Ничего не найдено. Попробуй другое слово.</div>
@@ -1406,7 +1648,7 @@ pre{background:#0b0e15;border:1px solid var(--line);border-radius:12px;padding:1
 </div>
 <script>
 var items = [], selected = null;
-var itemsByTab = {input: [], output: []};
+var itemsByTab = {input: [], output: [], forks: []};
 var catalogPromise = null;
 var activeTab = (function(){ try { return localStorage.getItem('urv_tab') || 'input'; } catch(e){ return 'input'; } })();
 var q = document.getElementById('q'), grid = document.getElementById('grid');
@@ -1426,6 +1668,11 @@ var bOpenOutputCat = document.getElementById('bOpenOutputCat');
 var bOpenInputRes = document.getElementById('bOpenInputRes');
 var bOpenOutputRes = document.getElementById('bOpenOutputRes');
 var settingsPanel = document.getElementById('settingsPanel');
+var forksPanel = document.getElementById('forksPanel');
+var forkSource = document.getElementById('forkSource');
+var forkUrl = document.getElementById('forkUrl');
+var bMakeFork = document.getElementById('bMakeFork');
+var bOpenForksCat = document.getElementById('bOpenForksCat');
 var keyDeepL = document.getElementById('keyDeepL');
 var keyInferway = document.getElementById('keyInferway');
 var keyCloudflare = document.getElementById('keyCloudflare');
@@ -1464,6 +1711,17 @@ function render(){
   grid.innerHTML = list.map(function(i){
     var cover = coverSrc(i) ? '<img src="' + esc(coverSrc(i)) + '" alt="" loading="lazy" onerror="this.remove()">' : '';
     var labelsHtml = (i.labels && i.labels.length) ? '<div class="labels">' + i.labels.map(function(l){ return '<span class="label">' + esc(l) + '</span>'; }).join('') + '</div>' : '';
+    if(i.tab === 'forks'){
+      var srcLink = i.source ? '<a class="srcLink" href="' + esc(i.source) + '" target="_blank" rel="noopener">Источник на Chub</a>' : '<span class="note">ссылка не задана</span>';
+      var fileLink = i.exists ? '<a class="srcLink" href="/api/forks/file?file=' + encodeURIComponent(i.file) + '" target="_blank" rel="noopener">Открыть файл</a>' : '';
+      return '<div class="card forkCard" role="button" tabindex="0" data-file="' + esc(i.file) + '" aria-pressed="' +
+        (selected && selected.file === i.file ? 'true' : 'false') + '">' +
+        '<div class="cover"><span class="letter">' + esc((i.name || '?').slice(0, 1).toUpperCase()) + '</span>' + cover + '</div>' +
+        '<div class="name">' + esc(i.name) + '</div>' + labelsHtml +
+        (i.mark ? '<div class="tags"><span class="tag">' + esc(i.mark) + '</span></div>' : '') +
+        '<div class="forkLinks">' + srcLink + fileLink + '</div>' +
+        '</div>';
+    }
     return '<button class="card" type="button" data-file="' + esc(i.file) + '" aria-pressed="' +
       (selected && selected.file === i.file ? 'true' : 'false') + '">' +
       '<div class="cover"><span class="letter">' + esc((i.name || '?').slice(0, 1).toUpperCase()) + '</span>' + cover + '</div>' +
@@ -1475,6 +1733,7 @@ function render(){
   empty.hidden = list.length > 0;
   Array.prototype.forEach.call(grid.querySelectorAll('.card'), function(el){
     el.addEventListener('click', function(){ select(el.getAttribute('data-file')); });
+    el.addEventListener('keydown', function(ev){ if(ev.key === 'Enter' || ev.key === ' '){ ev.preventDefault(); select(el.getAttribute('data-file')); } });
   });
 }
 
@@ -1484,15 +1743,23 @@ function select(file){
   if(!selected) return;
   selName.innerHTML = esc(selected.name) + (selected.mark ? ' <small style="color:var(--muted)">· ' + esc(selected.mark) + '</small>' : '') + '<small>' + esc(selected.file) +
     ' · приветствий: ' + selected.greetings + '</small>';
-  selDesc.textContent = selected.description || '';
+  var isFork = selected.tab === 'forks';
+  if(isFork){
+    var links = '';
+    if(selected.source) links += '<a class="srcLink" href="' + esc(selected.source) + '" target="_blank" rel="noopener">Источник на Chub</a> ';
+    if(selected.exists) links += '<a class="srcLink" href="/api/forks/file?file=' + encodeURIComponent(selected.file) + '" target="_blank" rel="noopener">Открыть файл</a>';
+    selDesc.innerHTML = links + (links ? '<br>' : '') + esc(selected.description || '');
+  } else {
+    selDesc.textContent = selected.description || '';
+  }
   var isOutput = selected.tab === 'output';
-  cbConvert.disabled = isOutput;
-  cbTranslate.disabled = false;
-  cbRemind.disabled = isOutput;
-  cbCheck.disabled = false;
+  cbConvert.disabled = isFork || isOutput;
+  cbTranslate.disabled = isFork;
+  cbRemind.disabled = isFork || isOutput;
+  cbCheck.disabled = isFork;
   cbConvert.title = isOutput ? 'Карточка уже обработана' : '';
   cbRemind.title = isOutput ? 'Карточка уже обработана' : '';
-  if(cbReason) cbReason.textContent = isOutput ? 'Карточка уже в Готовые — Конвертация и Напоминание недоступны.' : '';
+  if(cbReason) cbReason.textContent = isFork ? 'Готовый форк: исходник из Chub, перевод DeepL и напоминание уже внутри.' : (isOutput ? 'Карточка уже в Готовые — Конвертация и Напоминание недоступны.' : '');
   cbConvert.checked = false;
   cbTranslate.checked = false;
   cbRemind.checked = false;
@@ -1508,7 +1775,7 @@ function row(cell, cls){ return '<td class="' + cls + '">' + esc(cell) + '</td>'
 function show(data){
   lastResult = data;
   result.classList.add('on');
-  var names = {remind:'Напоминание', convert:'Конвертация', translate:'Перевод', check:'Проверка'};
+  var names = {remind:'Напоминание', convert:'Конвертация', translate:'Перевод', check:'Проверка', fork:'Форк'};
   var acts = (data.actions && data.actions.length) ? data.actions : (data.action ? [data.action] : []);
   resTitle.textContent = acts.length ? acts.map(function(a){ return names[a] || a; }).join(' + ') : 'Результат';
   if(data.diff && data.diff.length){
@@ -1577,7 +1844,9 @@ function applyTab(){
   });
   try { localStorage.setItem('urv_tab', activeTab); } catch(e){}
   var isSettings = activeTab === 'settings';
+  var isForks = activeTab === 'forks';
   if(settingsPanel) settingsPanel.hidden = !isSettings;
+  if(forksPanel) forksPanel.hidden = !isForks;
   if(grid) grid.style.display = isSettings ? 'none' : '';
   if(count) count.style.display = isSettings ? 'none' : '';
   if(empty) empty.hidden = true;
@@ -1642,18 +1911,38 @@ if(bCopyLog) bCopyLog.addEventListener('click', copyLog);
 function bindOpen(btn, dir){ if(btn) btn.addEventListener('click', function(){ openFolder(dir); }); }
 bindOpen(bOpenInputCat, 'input');
 bindOpen(bOpenOutputCat, 'output');
+bindOpen(bOpenForksCat, 'forks');
 bindOpen(bOpenInputRes, 'input');
 bindOpen(bOpenOutputRes, 'output');
 
+function fillForkSources(srcs){
+  if(!forkSource) return;
+  var keep = forkSource.value;
+  var list = (srcs && srcs.items) ? srcs.items : [];
+  if(!list.length){
+    forkSource.innerHTML = '<option value="">нет файлов в input\\NSFW</option>';
+    return;
+  }
+  forkSource.innerHTML = list.map(function(s){ return '<option value="' + esc(s.file) + '">' + esc(s.name + ' (' + s.file + ')') + '</option>'; }).join('');
+  if(keep){ for(var i = 0; i < list.length; i++){ if(list[i].file === keep){ forkSource.value = keep; break; } } }
+}
+
 function loadCatalog(){
   if(catalogPromise){ return catalogPromise; }
-  catalogPromise = fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'})
-    .then(function(r){ return r.json(); })
-    .then(function(d){
+  catalogPromise = Promise.all([
+    fetch('/api/catalog?_=' + Date.now(), {cache: 'no-store'}).then(function(r){ return r.json(); }),
+    fetch('/api/forks?_=' + Date.now(), {cache: 'no-store'}).then(function(r){ return r.json(); }),
+    fetch('/api/fork/sources?_=' + Date.now(), {cache: 'no-store'}).then(function(r){ return r.json(); }).catch(function(){ return {items: []}; })
+  ])
+    .then(function(res){
+      var d = res[0], f = res[1], srcs = res[2];
       itemsByTab.input = (d.input && d.input.items) ? d.input.items.map(function(i){ i.tab = 'input'; return i; }) : [];
       itemsByTab.output = (d.output && d.output.items) ? d.output.items.map(function(i){ i.tab = 'output'; return i; }) : [];
+      itemsByTab.forks = (f && f.items) ? f.items.map(function(i){ i.tab = 'forks'; return i; }) : [];
       var ci = document.getElementById('cntInput'); if(ci) ci.textContent = itemsByTab.input.length;
       var co = document.getElementById('cntOutput'); if(co) co.textContent = itemsByTab.output.length;
+      var cf = document.getElementById('cntForks'); if(cf) cf.textContent = itemsByTab.forks.length;
+      fillForkSources(srcs);
       if(selected){
         var list = itemsByTab[selected.tab] || [];
         var found = null;
@@ -1779,6 +2068,39 @@ Array.prototype.forEach.call(document.querySelectorAll('.tab'), function(el){
     if(activeTab === 'settings') loadSettings(); else loadCatalog();
   });
 });
+function makeFork(){
+  if(!bMakeFork) return;
+  var file = forkSource ? forkSource.value : '';
+  var url = forkUrl ? forkUrl.value.trim() : '';
+  if(!file){ alert('Выберите исходную карточку из input\\NSFW'); return; }
+  if(!url){ alert('Укажите ссылку на источник Chub'); return; }
+  bMakeFork.disabled = true;
+  bMakeFork.textContent = '…';
+  resTitle.textContent = 'Форк: работаю…';
+  result.classList.add('on');
+  changes.innerHTML = '';
+  log.textContent = '…';
+  outPath.textContent = '';
+  checkLine.textContent = '';
+  fetch('/api/fork', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({file: file, source: url})})
+    .then(function(r){ return r.json(); })
+    .then(function(d){
+      if(d.error) throw new Error(d.error);
+      show(d);
+      if(forkUrl) forkUrl.value = '';
+      loadCatalog();
+    })
+    .catch(function(e){
+      resTitle.textContent = 'Ошибка форка';
+      changes.innerHTML = '';
+      checkLine.textContent = '';
+      log.textContent = String(e && e.message ? e.message : e);
+      outPath.textContent = '';
+    })
+    .finally(function(){ if(bMakeFork){ bMakeFork.disabled = false; bMakeFork.textContent = 'Сделать форк'; } });
+}
+if(bMakeFork) bMakeFork.addEventListener('click', makeFork);
+
 if(bRefresh) bRefresh.addEventListener('click', loadCatalog);
 applyTab();
 if(activeTab === 'settings') loadSettings(); else loadCatalog();
@@ -2137,6 +2459,24 @@ def make_handler():
                     })
                 except Exception as e:
                     return self._json(500, {"error": str(e)})
+            if p == "/api/forks":
+                try:
+                    return self._json(200, build_forks_catalog())
+                except Exception as e:
+                    return self._json(500, {"error": str(e)})
+            if p == "/api/fork/sources":
+                try:
+                    return self._json(200, list_fork_sources())
+                except Exception as e:
+                    return self._json(500, {"error": str(e)})
+            if p == "/api/forks/file":
+                try:
+                    abs_path = resolve_fork_path(q.get("file", [""])[0])
+                    with open(abs_path, encoding="utf-8") as f:
+                        body = f.read()
+                    return self._send(200, body, "application/json; charset=utf-8")
+                except Exception as e:
+                    return self._json(404, {"error": str(e)})
             if p == "/api/card":
                 try:
                     abs_path = resolve_card_path(q.get("file", [""])[0])
@@ -2162,6 +2502,8 @@ def make_handler():
                     path = INPUT_DIR
                 elif dir_key == "output":
                     path = OUT_DIR
+                elif dir_key == "forks":
+                    path = FORKS_DIR
                 else:
                     return self._json(400, {"ok": False, "message": "неизвестная папка"})
                 if not os.path.isdir(path):
@@ -2197,6 +2539,14 @@ def make_handler():
                     return self._json(200, check_provider(provider))
                 except Exception as e:
                     return self._json(500, {"error": _sanitize_error(str(e))})
+            if p == "/api/fork":
+                try:
+                    req = json.loads(raw.decode("utf-8")) if raw else {}
+                    if not isinstance(req, dict):
+                        req = {}
+                    return self._json(200, make_fork(req.get("file"), req.get("source")))
+                except Exception as e:
+                    return self._json(400, {"error": _sanitize_error(str(e))})
             if p == "/api/run":
                 try:
                     req = json.loads(raw.decode("utf-8"))
@@ -2273,7 +2623,7 @@ class QuietHTTPServer(HTTPServer):
     allow_reuse_address = (os.name != "nt")
 
 def prepare_dirs():
-    for folder in (INPUT_DIR, OUT_DIR):
+    for folder in (INPUT_DIR, OUT_DIR, FORKS_DIR):
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError:
@@ -2310,7 +2660,7 @@ def main():
     if cmd in ("serve", "ui"):
         listen()
         return
-    if cmd in ("convert", "remind", "check"):
+    if cmd in ("convert", "translate", "remind", "check", "run"):
         target = a[1] if len(a) > 1 and not a[1].startswith("-") else catalog_root()
         out = a[a.index("--out") + 1] if "--out" in a else None
         return run_cli(cmd, target, out)

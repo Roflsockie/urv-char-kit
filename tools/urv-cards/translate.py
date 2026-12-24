@@ -569,6 +569,29 @@ def translate_card(card, target_language=None, method=None):
             if isinstance(prof.get(pk), str):
                 prof[pk] = handle_value("profile.%s" % pk, prof.get(pk))
 
+    # Chub / chara_card_v2 fields: translate in place when the card is not converted yet.
+    for field in ("personality", "scenario", "first_mes", "mes_example", "system_prompt", "post_history_instructions"):
+        if isinstance(data.get(field), str):
+            data[field] = handle_value(field, data.get(field))
+    ag = data.get("alternate_greetings")
+    if isinstance(ag, list):
+        new_ag = []
+        for i, item in enumerate(ag):
+            if isinstance(item, str):
+                new_ag.append(handle_value("alternate_greetings[%d]" % i, item))
+            else:
+                fields_skipped += 1
+                new_ag.append(item)
+        data["alternate_greetings"] = new_ag
+    cb = data.get("character_book")
+    cb_entries = cb.get("entries") if isinstance(cb, dict) else (cb if isinstance(cb, list) else None)
+    if isinstance(cb_entries, list):
+        for i, entry in enumerate(cb_entries):
+            if isinstance(entry, dict):
+                for ek in ("content", "entry"):
+                    if isinstance(entry.get(ek), str):
+                        entry[ek] = handle_value("character_book.entries[%d].%s" % (i, ek), entry.get(ek))
+
     if fields_sent > 0 and fields_translated == 0 and not error_message:
         error_message = "ни одно поле не переведено"
     ok = (fields_failed == 0)
