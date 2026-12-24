@@ -3,7 +3,9 @@ mod card;
 mod chub;
 mod deepl;
 mod fork;
+mod theme;
 mod util;
+mod widgets;
 
 use card::{check_card, has_cyrillic, map_chub_to_urv, set_reminder, REF, REQUIRED_KEYS};
 use serde_json::{json, Value};

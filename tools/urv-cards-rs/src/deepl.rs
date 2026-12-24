@@ -49,7 +49,8 @@ fn http_error_text(err: ureq::Error) -> String {
     }
 }
 
-pub fn check_key(key: &str) -> Result<String, String> {
+/// Расход знаков DeepL: только GET /v2/usage, без перевода.
+pub fn usage(key: &str) -> Result<(u64, u64), String> {
     let k = key.trim();
     if k.is_empty() {
         return Err("ключ DeepL не задан".to_string());
@@ -61,8 +62,14 @@ pub fn check_key(key: &str) -> Result<String, String> {
         .call()
         .map_err(http_error_text)?;
     let body: Value = resp.into_json().map_err(|e| format!("ответ DeepL: {}", e))?;
-    let used = body.get("character_count").and_then(|v| v.as_i64()).unwrap_or(0);
-    let limit = body.get("character_limit").and_then(|v| v.as_i64()).unwrap_or(0);
+    let used = body.get("character_count").and_then(|v| v.as_u64()).unwrap_or(0);
+    let limit = body.get("character_limit").and_then(|v| v.as_u64()).unwrap_or(0);
+    Ok((used, limit))
+}
+
+#[allow(dead_code)]
+pub fn check_key(key: &str) -> Result<String, String> {
+    let (used, limit) = usage(key)?;
     Ok(format!("Ключ DeepL работает. Использовано {} из {} знаков.", used, limit))
 }
 

@@ -168,6 +168,44 @@ pub fn run_fork(
     })
 }
 
+/// Удалить форк: файл и запись в forks.json. Возвращает имя файла.
+pub fn delete_fork(cards: &Path, file: &str) -> Result<(), String> {
+    let raw = Path::new(file)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if raw.is_empty() || !raw.to_lowercase().ends_with(".json") || raw.eq_ignore_ascii_case("forks.json") {
+        return Err("неверный файл форка".to_string());
+    }
+    let path = forks_dir(cards).join(&raw);
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("не удалось удалить {}: {}", raw, e))?;
+    }
+    let mut entries = read_forks_list(cards);
+    let before = entries.len();
+    entries.retain(|e| e.file != raw);
+    if entries.len() != before {
+        write_forks_list(cards, &entries)?;
+    }
+    Ok(())
+}
+
+/// Удалить импортированный исходник из Cards/sources.
+pub fn delete_source(cards: &Path, file: &str) -> Result<(), String> {
+    let raw = Path::new(file)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    if raw.is_empty() || !raw.to_lowercase().ends_with(".json") {
+        return Err("неверный файл исходника".to_string());
+    }
+    let path = sources_dir(cards).join(&raw);
+    if path.is_file() {
+        fs::remove_file(&path).map_err(|e| format!("не удалось удалить {}: {}", raw, e))?;
+    }
+    Ok(())
+}
+
 pub fn check_dir(dir: &Path) -> Vec<(String, Vec<String>)> {
     let mut results = Vec::new();
     let entries = match fs::read_dir(dir) {
@@ -275,6 +313,7 @@ pub struct SourceItem {
     pub name: String,
     pub tags: Vec<String>,
     pub source: String,
+    pub avatar_url: String,
     pub path: PathBuf,
 }
 
@@ -308,6 +347,7 @@ pub fn load_sources(cards: &Path) -> Vec<SourceItem> {
             name: crate::util::source_stem(&fname),
             tags: Vec::new(),
             source: String::new(),
+            avatar_url: String::new(),
             path: p.clone(),
         };
         if let Some(card) = card {
@@ -320,6 +360,7 @@ pub fn load_sources(cards: &Path) -> Vec<SourceItem> {
                 item.tags = arr.iter().filter_map(|x| x.as_str()).map(|s| s.to_string()).collect();
             }
             item.source = source_url_of(&p, &card);
+            item.avatar_url = d.get("avatar").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         }
         out.push(item);
     }

@@ -73,6 +73,10 @@ pub struct Settings {
     pub target_language: String,
     #[serde(default = "default_method")]
     pub translation_method: String,
+    #[serde(default)]
+    pub window_size: Option<[f32; 2]>,
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 fn default_lang() -> String {
@@ -88,6 +92,8 @@ impl Default for Settings {
             deepl_key: String::new(),
             target_language: default_lang(),
             translation_method: default_method(),
+            window_size: None,
+            window_maximized: false,
         }
     }
 }
