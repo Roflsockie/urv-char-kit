@@ -9,6 +9,7 @@ captures/
 .cxx/
 local.properties
 *.apk
+!dist/*.apk
 *.aab
 *.jks
 *.keystore
