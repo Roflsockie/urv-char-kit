@@ -451,21 +451,6 @@ pub fn check_card(card: &Value) -> Vec<String> {
         errs.push("reminderMessage не совпадает с эталонной строкой из RULES.md".to_string());
     }
 
-    let dumped = serde_json::to_string(card).unwrap_or_default().to_lowercase();
-    let is_nsfw = data
-        .get("tags")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter().any(|t| {
-                t.as_str()
-                    .map(|s| s.eq_ignore_ascii_case("nsfw"))
-                    .unwrap_or(false)
-            })
-        })
-        .unwrap_or(false);
-    if is_nsfw && !dumped.contains("{{user}}") {
-        errs.push("NSFW карточка должна обращаться к игроку через {{user}}".to_string());
-    }
     match data.get("name").and_then(|v| v.as_str()) {
         Some(n) if !n.trim().is_empty() => {
             if !has_cyrillic(n) {

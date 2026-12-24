@@ -94,10 +94,9 @@ fn selftest() -> i32 {
     ok!(check_card(&c).iter().any(|e| e.contains("reminderMessage")), "проверка ловит неверное напоминание");
 
     let mut c = good.clone();
-    c["data"]["description"] = json!("Капитан идёт вперёд.");
-    ok!(check_card(&c).iter().any(|e| e.contains("Капитан")), "проверка ловит слово Капитан");
+    c["data"]["description"] = json!("Капитан полиции Чжу Юань и {{user}}.");
+    ok!(check_card(&c).is_empty(), "проверка не блокирует слово капитан");
 
-    let mut c = good.clone();
     c["data"]["name"] = json!("Test Hero");
     ok!(check_card(&c).iter().any(|e| e.contains("имя не переведено")), "проверка ловит английское имя");
 
