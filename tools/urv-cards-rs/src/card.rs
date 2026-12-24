@@ -137,6 +137,31 @@ fn real_system_prompt(src: &Map<String, Value>) -> String {
     raw
 }
 
+fn clean_description(text: &str) -> String {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut kept: Vec<&str> = Vec::new();
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        let low = trimmed.to_lowercase();
+        let starts_digit = low.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false);
+        let is_greetings = low.starts_with("greetings")
+            || low.starts_with("\u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}\u{0441}\u{0442}\u{0432}\u{0438}\u{044f}")
+            || low.starts_with("alternate greetings")
+            || (starts_digit && (low.contains(" greetings:") || low.contains(" \u{043f}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442}\u{0441}\u{0442}\u{0432}\u{0438}\u{044f}:")));
+        let is_notes = low.starts_with("notes:")
+            || low.starts_with("\u{043f}\u{0440}\u{0438}\u{043c}\u{0435}\u{0447}\u{0430}\u{043d}")
+            || low.starts_with("(released")
+            || low.starts_with("(everything written")
+            || low.starts_with("credit")
+            || low.starts_with("\u{0430}\u{0432}\u{0442}\u{043e}\u{0440}:");
+        if is_greetings || is_notes {
+            break;
+        }
+        kept.push(line);
+    }
+    kept.join("\n").trim().to_string()
+}
+
 fn build_lorebook(src: &Map<String, Value>, ts: i64) -> Value {
     let cb = src.get("character_book").or_else(|| src.get("embedded_lorebook"));
     let entries: Option<&Vec<Value>> = match cb {
@@ -255,13 +280,27 @@ pub fn map_chub_to_urv(card: &Value) -> Result<Value, String> {
         return Err("в источнике нет имени персонажа".to_string());
     }
     let avatar = str_field(src, &["avatar"]);
-    let description = str_field(src, &["description"]);
-    let system_prompt = real_system_prompt(src);
+    let raw_description = str_field(src, &["description"]);
+    let description = clean_description(&raw_description);
     let system_note = str_field(
         src,
         &["post_history_instructions", "postHistoryInstructions"],
     );
-    let personality = str_field(src, &["personality", "tavern_personality"]);
+    let personality_raw = str_field(src, &["personality", "tavern_personality"]);
+    let personality = if has_scaffolding(&personality_raw).is_some() {
+        String::new()
+    } else {
+        personality_raw.trim().to_string()
+    };
+    let mut system_parts: Vec<String> = Vec::new();
+    let real_system = real_system_prompt(src);
+    if !real_system.is_empty() {
+        system_parts.push(real_system);
+    }
+    if !personality.is_empty() {
+        system_parts.push(personality.clone());
+    }
+    let system_prompt = system_parts.join("\n\n");
     let scenario = str_field(src, &["scenario"]);
 
     let mut first_messages: Vec<String> = Vec::new();
@@ -326,7 +365,7 @@ pub fn map_chub_to_urv(card: &Value) -> Result<Value, String> {
     profile.insert("age".into(), json!(""));
     profile.insert("gender".into(), json!(""));
     profile.insert("appearance".into(), json!(""));
-    profile.insert("personality".into(), json!(personality));
+    profile.insert("personality".into(), json!(""));
     profile.insert("background".into(), json!(""));
     profile.insert("scenario".into(), json!(scenario));
     profile.insert("systemNote".into(), json!(""));

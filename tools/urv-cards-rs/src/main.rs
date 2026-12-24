@@ -71,9 +71,9 @@ fn selftest() -> i32 {
         keys == REQUIRED_KEYS.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         "ключи data идут в порядке URV"
     );
-    ok!(d["systemPrompt"].as_str() == Some(""), "шаблон system_prompt отброшен");
+    ok!(d["systemPrompt"].as_str() == Some(personality), "шаблон system_prompt отброшен");
     ok!(d["description"] == "Hero lives in a small city near the sea.", "description -> description");
-    ok!(d["profile"]["personality"] == personality, "personality -> profile.personality");
+    ok!(d["profile"]["personality"] == "", "profile.personality not duplicated");
     ok!(d["profile"]["scenario"] == "Hero meets {{user}} at the old gate of the park.", "scenario -> profile.scenario");
     ok!(d["firstMessage"].as_array().unwrap().len() == 2, "first_mes + alternate_greetings -> firstMessage");
     ok!(d["exampleDialogue"].as_array().unwrap().len() == 1, "mes_example -> exampleDialogue");
@@ -135,6 +135,11 @@ fn selftest() -> i32 {
         converted2["data"]["systemPrompt"].as_str().unwrap().starts_with("You are {{char}}."),
         "настоящая инструкция system_prompt сохраняется"
     );
+
+    let mut s3 = source.clone();
+    s3["data"]["description"] = json!("Short bio.\n\n6 Greetings:\n\n1. Hi\n\nNotes: author text");
+    let converted3 = map_chub_to_urv(&s3).expect("convert3");
+    ok!(converted3["data"]["description"] == "Short bio.", "greetings and notes stripped from description");
 
     if failed == 0 {
         println!("\nSELFTEST OK");
