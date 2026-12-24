@@ -65,6 +65,29 @@ private fun realSystemPrompt(src: JsonObject): String {
     return raw
 }
 
+private fun cleanDescription(text: String): String {
+    val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+    val kept = mutableListOf<String>()
+    for (line in normalized.lines()) {
+        val trimmed = line.trim()
+        val low = trimmed.lowercase()
+        val startsDigit = low.firstOrNull()?.isDigit() == true
+        val isGreetings = low.startsWith("greetings") ||
+            low.startsWith("\u043f\u0440\u0438\u0432\u0435\u0442\u0441\u0442\u0432\u0438\u044f") ||
+            low.startsWith("alternate greetings") ||
+            (startsDigit && (low.contains(" greetings:") || low.contains(" \u043f\u0440\u0438\u0432\u0435\u0442\u0441\u0442\u0432\u0438\u044f:")))
+        val isNotes = low.startsWith("notes:") ||
+            low.startsWith("\u043f\u0440\u0438\u043c\u0435\u0447\u0430\u043d") ||
+            low.startsWith("(released") ||
+            low.startsWith("(everything written") ||
+            low.startsWith("credit") ||
+            low.startsWith("\u0430\u0432\u0442\u043e\u0440:")
+        if (isGreetings || isNotes) break
+        kept.add(line)
+    }
+    return kept.joinToString("\n").trim()
+}
+
 private fun buildLorebook(src: JsonObject, ts: Long): JsonObject {
     val cb: JsonElement? = src["character_book"] ?: src["embedded_lorebook"]
     val entries: List<JsonElement> = when (cb) {
@@ -129,10 +152,16 @@ fun mapChubToUrv(card: JsonObject): JsonObject {
     val name = src.strAt("name", "char_name")
     if (name.isEmpty()) throw IllegalArgumentException("в источнике нет имени персонажа")
     val avatar = src.strAt("avatar")
-    val description = src.strAt("description")
-    val systemPrompt = realSystemPrompt(src)
+    val rawDescription = src.strAt("description")
+    val description = cleanDescription(rawDescription)
     val systemNote = src.strAt("post_history_instructions", "postHistoryInstructions")
-    val personality = src.strAt("personality", "tavern_personality")
+    val personalityRaw = src.strAt("personality", "tavern_personality")
+    val personality = if (hasScaffolding(personalityRaw) != null) "" else personalityRaw.trim()
+    val systemParts = mutableListOf<String>()
+    val realSystem = realSystemPrompt(src)
+    if (realSystem.isNotEmpty()) systemParts.add(realSystem)
+    if (personality.isNotEmpty()) systemParts.add(personality)
+    val systemPrompt = systemParts.joinToString("\n\n")
     val scenario = src.strAt("scenario")
 
     fun stringListOf(el: JsonElement?): List<String> = when (el) {
@@ -150,7 +179,7 @@ fun mapChubToUrv(card: JsonObject): JsonObject {
 
     val profile = buildJsonObject {
         put("name", name); put("age", ""); put("gender", ""); put("appearance", "")
-        put("personality", personality); put("background", ""); put("scenario", scenario); put("systemNote", "")
+        put("personality", ""); put("background", ""); put("scenario", scenario); put("systemNote", "")
     }
     val data = buildJsonObject {
         put("id", "char_$ts"); put("name", name); put("avatar", avatar); put("description", description)

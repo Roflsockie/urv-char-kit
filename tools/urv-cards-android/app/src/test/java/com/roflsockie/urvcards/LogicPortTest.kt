@@ -104,4 +104,18 @@ class LogicPortTest {
         val data = urv["data"] as JsonObject
         assertEquals("", (data["systemPrompt"] as JsonPrimitive).content)
     }
+
+    @Test fun cleanDescriptionStripsGreetingsAndNotes() {
+        val chub = JsonObject(linkedMapOf<String, JsonElement>(
+            "data" to JsonObject(linkedMapOf<String, JsonElement>(
+                "name" to JsonPrimitive("Тест"),
+                "description" to JsonPrimitive("Short bio.\n\n6 Greetings:\n\n1. Hi\n\nNotes: author text"),
+                "personality" to JsonPrimitive("Hero prompt"),
+            )),
+        ))
+        val data = mapChubToUrv(chub)["data"] as JsonObject
+        assertEquals("Short bio.", (data["description"] as JsonPrimitive).content)
+        assertEquals("Hero prompt", (data["systemPrompt"] as JsonPrimitive).content)
+        assertEquals("", ((data["profile"] as JsonObject)["personality"] as JsonPrimitive).content)
+    }
 }
