@@ -34,4 +34,4 @@ JAVA_HOME=$PREFIX/lib/jvm/java-21-openjdk ANDROID_HOME=$HOME/android-sdk \
   ./gradlew :app:assembleDebug :app:testDebugUnitTest --no-daemon
 ```
 
-Готовый APK: `app/build/outputs/apk/debug/app-debug.apk`. На устройстве Ogi он также лежит в `/storage/emulated/0/Download/urv-cards-debug.apk`, а debug-сборка опубликована релизом `android-v0.1.0` этого репозитория.
+Готовый APK: `app/build/outputs/apk/debug/app-debug.apk`. На устройстве Ogi он также лежит в `/storage/emulated/0/Download/urv-cards-debug.apk`. APK с ключом из `local.properties` в GitHub не публикуется — в репозитории только исходники без секретов.
